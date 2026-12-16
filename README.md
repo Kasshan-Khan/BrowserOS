@@ -4,10 +4,12 @@ A production-grade, web-based operating system built with Next.js 15, TypeScript
 
 ## 🚀 Features
 
-- **Authentication & Security** — Secure session-based auth with Argon2id hashing, HTTP-only cookies, Origin-checked CSRF protection, sliding sessions (re-checked against the database every 5 minutes, so deactivated users are signed out), and sliding-window rate limiting. The built-in web browser's proxy requires login, blocks internal network addresses (SSRF protection) and sandboxes every proxied page.
-- **Desktop Environment** — Wallpaper themes, desktop icons, right-click context menus, drag-and-drop positioning, and persistent layout synced across devices.
+- **Authentication & Security** — Secure session-based auth with Argon2id hashing, password-reset emails (Brevo; single-use, hashed, 1-hour links), HTTP-only cookies, Origin-checked CSRF protection, sliding sessions (re-checked against the database every 5 minutes, so deactivated users are signed out), and sliding-window rate limiting. The built-in web browser's proxy requires login, blocks internal network addresses (SSRF protection) and sandboxes every proxied page.
+- **Desktop Environment** — Wallpaper themes, desktop icons, right-click context menus, drag-and-drop positioning, and persistent layout synced across devices. Files in `/home/Desktop` appear on the desktop; drag files between the desktop and File Explorer (onto folders, the open folder or its breadcrumbs) to move them.
+- **Phones** — On small screens apps open full screen, the desktop becomes a home screen of apps and Desktop files, and the taskbar switches apps (🏠 returns home).
 - **Window Manager** — Resizable, draggable, multi-instance windows with z-index stacking and macOS-style traffic light controls.
 - **Virtual File System** — Nested directories, search, move/copy/delete/rename, RBAC permissions (Owner/Editor/Viewer), and soft deletes.
+- **Uploads** — Upload from File Explorer or drop files from your computer onto the desktop or a folder (up to 10 MB each). Text files stay editable; images, PDFs, audio and video are stored in a private Supabase Storage bucket and open in the File Viewer.
 - **Built-in Applications** — File Explorer, Terminal, Text Editor, Notes, Calculator, Settings.
 - **Messaging & Socials** — Real-time messaging, group chats, friends lists, typing indicators, and online/offline presence status.
 - **Video & Voice Calls (WebRTC)** — Peer-to-peer encrypted video, voice, and screen-sharing using custom WebRTC signaling.
@@ -119,6 +121,13 @@ Add the following Environment Variables in your Render dashboard:
 | `REDIS_URL` | Your Upstash TLS URL | `rediss://default:xxxx@xxxx.upstash.io:6379` |
 | `SESSION_SECRET` | A long random string | `e.g., 7297ede68653...` |
 | `NEXT_PUBLIC_SOCKET_URL` | Your actual Render App URL | `https://browseros-ax13.onrender.com` |
+| `NEXT_PUBLIC_APP_URL` | Your Render App URL (used in reset-email links) | `https://browseros-ax13.onrender.com` |
+| `BREVO_API_KEY` | Brevo API key, for password-reset emails (free, no domain needed) | `xkeysib-...` |
+| `EMAIL_FROM` | Sender address verified in Brevo (a Gmail address works) | `BrowserOS <you@gmail.com>` |
+| `SUPABASE_URL` | Supabase project URL, for uploads | `https://<ref>.supabase.co` |
+| `SUPABASE_SERVICE_ROLE_KEY` | Supabase secret key (server only) | `sb_secret_...` |
+
+The last five are optional. Without Brevo, reset emails are not sent; without Supabase Storage, only text files can be uploaded.
 
 Save and deploy! BrowserOS will boot up, connect to your cloud databases, and handle thousands of real-time WebSocket connections.
 
@@ -132,7 +141,7 @@ Save and deploy! BrowserOS will boot up, connect to your cloud databases, and ha
 ### Repairing file-system damage (one time)
 Before commit `48295db`, deleting, renaming or moving a folder also changed other users' files at the same path (every user has `/home/Documents`, …). Files are only soft-deleted, so they can be restored. `npm run repair:vfs` restores files that someone else's delete removed (a restored file whose name was reused becomes `name (restored).ext`), keeps files their owner deleted, and recomputes every stored path from the folder tree.
 
-It only previews. To make the changes, in one transaction, add `-- --apply`. Run it from your machine with `DATABASE_URL` set to the Session pooler URL, as for `prisma migrate deploy`. A second run reports nothing to repair.
+It only previews. To make the changes, in one transaction, add `-- --apply`. Run it from your machine with `DATABASE_URL` set to the Session pooler URL, as for `prisma migrate deploy`. A second run reports nothing to repair. (Run on production on 2026-12-16: nothing to repair.)
 
 ### Troubleshooting deploys
 | Error | Cause | Fix |

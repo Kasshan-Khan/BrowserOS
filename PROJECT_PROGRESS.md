@@ -29,7 +29,7 @@
 - `POST /api/auth/login` — Timing-safe verification, session creation
 - `POST /api/auth/logout` — Redis + DB session cleanup
 - `GET /api/auth/me` — Session validation
-- `POST /api/auth/reset-password` — Token-based password reset
+- `POST /api/auth/reset-password` — Password reset: emailed through Brevo's HTTPS API (`BREVO_API_KEY`, no domain needed; Render free blocks SMTP), sent without delaying the response (no account enumeration by timing); only a SHA-256 hash of the token is stored; one open link per account, 1 hour, single use, all links and sessions revoked on reset; links never logged in production
 - `GET/DELETE /api/auth/sessions` — Multi-device session management
 - HTTP-only secure cookies
 - Redis sliding-window rate limiting on auth endpoints
@@ -43,6 +43,8 @@
 - Right-click context menu (open apps, change wallpaper)
 - Desktop layout persistence (server-synced, debounced)
 - Global keyboard shortcuts (Ctrl+E, Ctrl+T, Ctrl+,)
+- Files in `/home/Desktop` shown on the desktop; drag and drop between the desktop and File Explorer (folders, open folder, breadcrumbs) moves files; dropping computer files uploads them
+- Phones (< 768 px): full-screen apps, home-screen grid, taskbar Home button
 
 ### Phase 4 — Window Manager ✅
 - `WindowManager` — renders all open windows
@@ -64,6 +66,8 @@
 - `POST /api/fs/:nodeId/move` — Move node
 - `POST /api/fs/:nodeId/copy` — Copy node
 - `GET/POST/DELETE /api/fs/:nodeId/permissions` — RBAC management
+- `POST /api/fs/upload` — Upload (10 MB): text into the database, other files into Supabase Storage (100 MB per user)
+- `GET /api/fs/:nodeId/download` — File bytes after a permission check; only images, PDF, audio, video and plain text inline, everything else as a download; no scripts (CSP)
 - Self-referential tree in PostgreSQL
 - Soft delete with `deletedAt` timestamp
 - Home directory bootstrap on signup
@@ -72,7 +76,8 @@
 - `npm run repair:vfs` — one-time repair of the damage done by the earlier path-based code (preview by default, `-- --apply` to change)
 
 ### Phase 6 — Applications ✅
-- **File Explorer** — Grid/list view, breadcrumb navigation, create/rename/delete, context menu
+- **File Explorer** — Grid/list view, breadcrumb navigation, create/rename/delete, context menu, drag and drop, uploads, live refresh
+- **File Viewer** — Uploaded images, PDFs, audio and video (opened from files; hidden from the app list)
 - **Terminal** — Full VFS-backed shell: pwd, ls, cd, mkdir, touch, rm, cat, mv, cp, clear, history
 - **Text Editor** — Line numbers, auto-save (1.5s debounce), Ctrl+S, Save As, dirty indicator
 - **Notes** — Sidebar note list, rich text editing, auto-title from content
@@ -128,12 +133,13 @@
 
 ## Next Tasks
 
-- [ ] Email service integration (for password reset emails)
-- [ ] File upload support (binary files, images)
-- [ ] Drag-and-drop between File Explorer and desktop
-- [x] End-to-end tests: `npm run test:e2e` (HTTP and Socket.IO, 78 checks, runs in CI)
+- [x] Email service integration (password-reset emails through Brevo)
+- [x] File upload support (Supabase Storage for binary files)
+- [x] Drag-and-drop between File Explorer and desktop
+- [x] Phone layout
+- [x] End-to-end tests: `npm run test:e2e` (HTTP and Socket.IO, 101 checks, runs in CI with a Supabase Storage stand-in)
 - [ ] Browser UI tests (Playwright)
-- [ ] Unit tests for VFS logic and auth (security guards, collab merge logic, window store and VFS repair are covered: `npm test`)
+- [ ] Unit tests for VFS logic and auth (security guards, collab merge logic, window store, VFS repair, upload rules and email settings are covered: `npm test`)
 - [ ] Docker production image
 
 ---
@@ -144,7 +150,6 @@
 - argon2 native bindings require `npm install --ignore-scripts=false` in a clean environment
 - Free Supabase projects pause after a week without activity and deploys then fail with `P1001`; keep an uptime monitor on `/api/health`
 - Render has no IPv6: `DATABASE_URL` must use the Supabase Session pooler, not the direct `db.<ref>.supabase.co` host
-- Production data needs `npm run repair:vfs -- --apply` once, to restore files and paths changed by the old path-based file-system code (see README)
 
 ---
 
@@ -189,6 +194,10 @@
 ### ADR-010: Folder contents by parentId, not path
 **Decision:** Delete, rename and move walk the tree through `parentId`; the stored `path` is only a denormalized copy for display and search, rewritten from the tree.
 **Rationale:** Every user has the same folder paths (`/home/Documents`, …), so matching contents by path prefix reached other users' files. `parentId` is per node and cannot collide.
+
+### ADR-011: Uploaded files in Supabase Storage, served through the app
+**Decision:** Non-text uploads go to a private Supabase Storage bucket (REST API, secret key on the server); browsers download through `/api/fs/:id/download`. Text uploads stay in `fs_nodes.content`.
+**Rationale:** Keeps the 500 MB database small and text files editable, while every download is permission-checked and served with safe headers; no storage keys or public URLs reach the browser.
 
 ---
 

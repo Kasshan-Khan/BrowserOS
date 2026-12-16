@@ -16,7 +16,7 @@ const windowStateSchema = z.object({
   isMinimized: z.boolean(),
   isMaximized: z.boolean(),
   zIndex: z.number(),
-  appState: z.record(z.unknown()).default({}),
+  appState: z.record(z.string(), z.unknown()).default({}),
 });
 
 // GET /api/desktop/windows — Get persisted window states

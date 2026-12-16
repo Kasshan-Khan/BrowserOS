@@ -293,30 +293,41 @@ export default function CollabEditor({ instanceId, appState, onStateChange, onCl
     });
   };
 
-  // Becomes false once the server refuses a save (e.g. an invitee editing
-  // someone else's file: the owner's editor saves the shared changes).
+  // Becomes false once the server refuses a save (no permission to the file).
   const canSaveRef = useRef(true);
-  const isLiveSessionRef = useRef(false);
-  isLiveSessionRef.current = !!session;
+  const liveSessionIdRef = useRef<string | null>(null);
+  liveSessionIdRef.current = session?.sessionId ?? null;
 
   const save = useCallback(async (contentToSave: string) => {
     if (!fileId || !canSaveRef.current) return;
     setIsSaving(true);
     try {
-      const res = await fetch(`/api/fs/${fileId}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        credentials: 'include',
-        body: JSON.stringify({ content: contentToSave }),
-      });
+      // In a live session the server saves its merged copy of the shared
+      // document, so any member (not only the file's owner) can save it.
+      const liveSessionId = liveSessionIdRef.current;
+      const res = liveSessionId
+        ? await fetch(`/api/social/collab?sessionId=${encodeURIComponent(liveSessionId)}`, {
+            method: 'PUT',
+            credentials: 'include',
+          })
+        : await fetch(`/api/fs/${fileId}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'include',
+            body: JSON.stringify({ content: contentToSave }),
+          });
       if (res.ok) {
         setIsDirty(false);
         setSaveMsg('Saved');
         setTimeout(() => setSaveMsg(''), 2000);
-      } else if (res.status === 403) {
+      } else if (res.status === 403 || res.status === 410 || (liveSessionId && res.status === 404)) {
         canSaveRef.current = false;
         setIsDirty(false);
-        setSaveMsg(isLiveSessionRef.current ? 'Changes are saved by the file owner' : 'Read-only: no permission to save');
+        setSaveMsg(
+          res.status === 410 ? 'The file was deleted'
+            : liveSessionId ? 'Session ended: changes not saved'
+            : 'Read-only: no permission to save'
+        );
       } else {
         setSaveMsg('Save failed');
       }
@@ -333,7 +344,7 @@ export default function CollabEditor({ instanceId, appState, onStateChange, onCl
 
   useEffect(() => {
     canSaveRef.current = true;
-  }, [fileId]);
+  }, [fileId, session?.sessionId]);
 
   const handleSaveAs = async () => {
     const name = prompt('File name:', fileName);

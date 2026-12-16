@@ -6,6 +6,7 @@ import { useWindowStore } from '@/store/window.store';
 import { DesktopIcons } from './DesktopIcons';
 import { DesktopContextMenu } from './DesktopContextMenu';
 import { Taskbar } from '../taskbar/Taskbar';
+import { ConnectionStatus } from './ConnectionStatus';
 import { WindowManager } from '../window/WindowManager';
 import { GlobalSearch } from '../search/GlobalSearch';
 import { useDesktopSync } from '@/hooks/useDesktopSync';
@@ -144,6 +145,9 @@ export function Desktop() {
 
         {/* System taskbar */}
         <Taskbar />
+
+        {/* Shown while the real-time connection is down */}
+        <ConnectionStatus />
 
         {/* Toast notifications */}
         <ToastContainer />

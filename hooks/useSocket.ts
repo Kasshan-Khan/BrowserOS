@@ -7,20 +7,67 @@ import { useFsStore } from '@/store/fs.store';
 import { useWindowStore } from '@/store/window.store';
 import { appRegistry } from '@/registry/app-registry';
 import { useAuthStore } from '@/store/auth.store';
+import { useConnectionStore } from '@/store/connection.store';
 
 // Singleton socket instance
 let socketInstance: Socket | null = null;
+let stopTracking: (() => void) | null = null;
 
 function getSocket(): Socket {
   if (!socketInstance) {
     socketInstance = io(process.env.NEXT_PUBLIC_SOCKET_URL ?? '', {
       withCredentials: true,
       transports: ['websocket', 'polling'],
-      reconnectionAttempts: 5,
+      // Never give up after a lost connection (e.g. a redeploy or a network
+      // drop). Waits grow 1s, 2s, 4s… up to 30s, randomised so that clients
+      // do not all reconnect at the same moment after an outage.
+      reconnectionAttempts: Infinity,
       reconnectionDelay: 1000,
+      reconnectionDelayMax: 30_000,
+      randomizationFactor: 0.5,
     });
+    stopTracking = trackConnection(socketInstance);
   }
   return socketInstance;
+}
+
+/**
+ * Keeps the connection store up to date, and retries at once (instead of
+ * waiting out the backoff) when the network comes back or the tab is shown.
+ */
+function trackConnection(socket: Socket): () => void {
+  const setStatus = useConnectionStore.getState().setStatus;
+
+  const onConnect = () => setStatus('connected');
+  // Disconnecting on purpose (sign out) is not an outage
+  const onDisconnect = (reason: Socket.DisconnectReason) =>
+    setStatus(reason === 'io client disconnect' || !socket.active ? 'idle' : 'reconnecting');
+  // `active` is false when the server refused us (e.g. session ended): the
+  // client will not retry, so there is nothing to wait for
+  const onConnectError = () => setStatus(socket.active ? 'reconnecting' : 'idle');
+
+  const retryNow = () => {
+    if (socket.connected || !socket.active || document.visibilityState === 'hidden') return;
+    // Close the waiting attempt and open a new one right away; this also
+    // resets the backoff so a failed retry starts again from 1s.
+    // (Not connected, so this fires no disconnect event; app listeners stay.)
+    socket.disconnect().connect();
+  };
+
+  socket.on('connect', onConnect);
+  socket.on('disconnect', onDisconnect);
+  socket.on('connect_error', onConnectError);
+  window.addEventListener('online', retryNow);
+  document.addEventListener('visibilitychange', retryNow);
+
+  return () => {
+    socket.off('connect', onConnect);
+    socket.off('disconnect', onDisconnect);
+    socket.off('connect_error', onConnectError);
+    window.removeEventListener('online', retryNow);
+    document.removeEventListener('visibilitychange', retryNow);
+    setStatus('idle');
+  };
 }
 
 export function useSocket() {
@@ -123,6 +170,8 @@ export function useSocket() {
     if (isAuthenticated) {
       connect();
     } else if (socketInstance) {
+      stopTracking?.();
+      stopTracking = null;
       socketInstance.disconnect();
       socketInstance = null;
     }

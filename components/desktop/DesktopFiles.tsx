@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useWindowStore } from '@/store/window.store';
 import {
   type NodeRef, type Crumb,
@@ -13,12 +13,17 @@ export function useDesktopFolder() {
   const [folder, setFolder] = useState<{ home: NodeRef; desktop: NodeRef } | null>(null);
   const [files, setFiles] = useState<NodeRef[]>([]);
 
+  // Only the newest load may set the files: an older, slower response could
+  // otherwise bring back a file that was just moved away
+  const loadSeq = useRef(0);
   const load = useCallback(async () => {
+    const seq = ++loadSeq.current;
     try {
       const found = folder ?? (await findDesktopFolder());
       if (!found) return;
       if (!folder) setFolder(found);
       const nodes = await listFolder(found.desktop.id);
+      if (seq !== loadSeq.current) return;
       if (nodes) setFiles(nodes);
       // Desktop folder itself was deleted or moved: look it up again next time
       else setFolder(null);
@@ -77,6 +82,7 @@ export function DesktopFiles({ folder, files, layout = 'columns' }: ReturnType<t
     <div
       className="absolute top-0 right-0 flex flex-col flex-wrap-reverse content-start gap-1 p-3 pointer-events-none"
       style={{ bottom: 48, maxWidth: '60vw' }}
+      role="region"
       aria-label="Desktop files"
     >
       {sorted.map((node) => (

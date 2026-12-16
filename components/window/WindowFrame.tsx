@@ -172,6 +172,8 @@ export function WindowFrame({ window: win, app }: Props) {
       ref={frameRef}
       className={`window-container ${!win.isMinimized ? 'focused' : ''} ${isMobile ? 'mobile' : ''}`}
       style={style}
+      role="dialog"
+      aria-label={win.title}
       onMouseDown={() => focusWindow(win.instanceId)}
     >
       {/* Title bar */}
@@ -186,16 +188,19 @@ export function WindowFrame({ window: win, app }: Props) {
             className="traffic-light close"
             onClick={() => closeWindow(win.instanceId)}
             title="Close"
+            aria-label="Close"
           >×</button>
           <button
             className="traffic-light minimize"
             onClick={() => minimizeWindow(win.instanceId)}
             title="Minimize"
+            aria-label="Minimize"
           >−</button>
           {!isMobile && <button
             className="traffic-light maximize"
             onClick={() => win.isMaximized ? unmaximizeWindow(win.instanceId) : maximizeWindow(win.instanceId)}
             title={win.isMaximized ? 'Restore' : 'Maximize'}
+            aria-label={win.isMaximized ? 'Restore' : 'Maximize'}
           >+</button>}
         </div>
 

@@ -36,19 +36,23 @@ export default function FileExplorer({ instanceId, appState, onStateChange, onCl
     crumbsRef.current?.scrollTo({ left: crumbsRef.current.scrollWidth });
   }, [breadcrumbs]);
 
+  // Reloads can overlap (a change here, then its live update); only the newest
+  // one may set the list, or an older response could undo a rename or move
+  const loadSeq = useRef(0);
   const loadDirectory = useCallback(async (dirId: string | null, silent = false) => {
+    const seq = ++loadSeq.current;
     if (!silent) setIsLoading(true);
     try {
       const url = dirId ? `/api/fs?parentId=${dirId}` : '/api/fs';
       const res = await fetch(url, { credentials: 'include' });
       if (res.ok) {
         const { data } = await res.json();
-        setNodes(data.nodes ?? []);
+        if (seq === loadSeq.current) setNodes(data.nodes ?? []);
       }
     } catch (err) {
       console.error('Failed to load directory', err);
     } finally {
-      setIsLoading(false);
+      if (seq === loadSeq.current) setIsLoading(false);
     }
   }, []);
 

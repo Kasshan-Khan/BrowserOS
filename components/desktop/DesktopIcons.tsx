@@ -78,7 +78,7 @@ export function DesktopIcons() {
   if (isMobile) {
     // Home screen: apps, then the Desktop folder's files, in a scrolling grid
     return (
-      <div className="absolute inset-0 overflow-y-auto px-3 pt-6 pb-4" style={{ bottom: 48 }} aria-label="Home screen">
+      <div className="absolute inset-0 overflow-y-auto px-3 pt-6 pb-4" style={{ bottom: 48 }} role="region" aria-label="Home screen">
         <div className="grid gap-y-5 gap-x-2" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(72px, 1fr))' }}>
           {displayIcons.map((icon) => {
             const app = appRegistry.get(icon.appId);

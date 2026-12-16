@@ -26,6 +26,8 @@ export const collabKeys = {
   updates: (sessionId: string) => `collab:session:${sessionId}:updates`,
   seedLock: (sessionId: string) => `collab:session:${sessionId}:seeded`,
   compactLock: (sessionId: string) => `collab:session:${sessionId}:compacting`,
+  /** Set of the session IDs a user owns or was invited to. */
+  userSessions: (userId: string) => `collab:user:${userId}:sessions`,
 };
 
 export function isValidCollabSessionId(value: unknown): value is string {
@@ -63,6 +65,47 @@ export async function getCollabMeta(sessionId: string): Promise<CollabMeta | nul
 
 export function canAccessCollab(meta: CollabMeta, userId: string): boolean {
   return meta.ownerId === userId || meta.participants.includes(userId);
+}
+
+// ─── Per-user session index ───────────────────────────────────────────────────
+// Listing a user's sessions reads only that user's set, instead of scanning
+// every key in Redis and reading every other user's sessions.
+
+/** Record the session under each of its members. */
+export async function indexCollabSession(sessionId: string, userIds: string[]): Promise<void> {
+  const multi = redis.multi();
+  for (const userId of new Set(userIds)) {
+    multi.sadd(collabKeys.userSessions(userId), sessionId);
+    multi.expire(collabKeys.userSessions(userId), COLLAB_TTL_SECONDS);
+  }
+  await multi.exec();
+}
+
+/** Remove the session from each of its members' sets. */
+export async function unindexCollabSession(sessionId: string, userIds: string[]): Promise<void> {
+  const multi = redis.multi();
+  for (const userId of new Set(userIds)) multi.srem(collabKeys.userSessions(userId), sessionId);
+  await multi.exec();
+}
+
+/** The live sessions a user owns or was invited to. Expired ones are pruned. */
+export async function listCollabSessionsForUser(
+  userId: string
+): Promise<Array<CollabMeta & { sessionId: string }>> {
+  const sessionIds = await redis.smembers(collabKeys.userSessions(userId));
+  if (sessionIds.length === 0) return [];
+
+  const metas = await Promise.all(sessionIds.map((id) => getCollabMeta(id)));
+  const sessions: Array<CollabMeta & { sessionId: string }> = [];
+  const expired: string[] = [];
+
+  metas.forEach((meta, i) => {
+    if (!meta) expired.push(sessionIds[i]);
+    else if (canAccessCollab(meta, userId)) sessions.push({ sessionId: sessionIds[i], ...meta });
+  });
+
+  if (expired.length > 0) await redis.srem(collabKeys.userSessions(userId), ...expired);
+  return sessions;
 }
 
 /** Build the initial document update for a text. */

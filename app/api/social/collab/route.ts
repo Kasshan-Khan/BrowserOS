@@ -1,17 +1,54 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/db';
 import { getSession } from '@/lib/auth/session';
-import { emitToUser, Events } from '@/lib/socket/server';
+import { emitToUser, emitFsEvent, Events } from '@/lib/socket/server';
 import { redis } from '@/lib/redis';
 import { z } from 'zod';
-import { seedCollabDocument, getCollabText, deleteCollabDocument } from '@/lib/collab/store';
+import {
+  COLLAB_TTL_SECONDS,
+  canAccessCollab,
+  collabKeys,
+  deleteCollabDocument,
+  getCollabMeta,
+  getCollabText,
+  indexCollabSession,
+  isValidCollabSessionId,
+  listCollabSessionsForUser,
+  seedCollabDocument,
+  unindexCollabSession,
+  type CollabMeta,
+} from '@/lib/collab/store';
 
 const createSessionSchema = z.object({
   fileId: z.string().min(1),
   inviteeId: z.string().min(1),
 });
 
-const COLLAB_TTL = 86400; // 24h
+/**
+ * Write the session's merged document into the owner's file. The text comes
+ * from the server's copy of the shared document, never from the request.
+ * Returns false when the file no longer exists.
+ */
+async function saveCollabToFile(sessionId: string, meta: CollabMeta): Promise<boolean> {
+  const file = await prisma.fsNode.findFirst({
+    where: { id: meta.fileId, ownerId: meta.ownerId, type: 'FILE', isDeleted: false },
+    select: { id: true },
+  });
+  if (!file) return false;
+
+  const content = await getCollabText(sessionId, meta.content);
+  const node = await prisma.fsNode.update({
+    where: { id: file.id },
+    data: { content, size: Buffer.byteLength(content, 'utf8') },
+  });
+  emitFsEvent(meta.ownerId, Events.FS_NODE_UPDATED, { node });
+  return true;
+}
+
+function sessionIdFrom(request: NextRequest): string | null {
+  const sessionId = new URL(request.url).searchParams.get('sessionId');
+  return isValidCollabSessionId(sessionId) ? sessionId : null;
+}
 
 // GET /api/social/collab — List active collab sessions for current user
 export async function GET() {
@@ -19,31 +56,14 @@ export async function GET() {
     const session = await getSession();
     if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
-    // Get all active collab session IDs from Redis
-    const keys = await redis.keys(`collab:session:*:meta`);
-    const sessions: Array<{
-      sessionId: string; fileId: string; fileName: string;
-      ownerId: string; ownerName: string; participants: string[];
-    }> = [];
-
-    for (const key of keys) {
-      const meta = await redis.hgetall(key);
-      if (!meta || !meta.ownerId) continue;
-
-      // Check if current user is owner or invitee
-      const participants = JSON.parse(meta.participants || '[]');
-      if (meta.ownerId === session.userId || participants.includes(session.userId)) {
-        const sessionId = key.replace('collab:session:', '').replace(':meta', '');
-        sessions.push({
-          sessionId,
-          fileId: meta.fileId,
-          fileName: meta.fileName,
-          ownerId: meta.ownerId,
-          ownerName: meta.ownerName,
-          participants,
-        });
-      }
-    }
+    const sessions = (await listCollabSessionsForUser(session.userId)).map((s) => ({
+      sessionId: s.sessionId,
+      fileId: s.fileId,
+      fileName: s.fileName,
+      ownerId: s.ownerId,
+      ownerName: s.ownerName,
+      participants: s.participants,
+    }));
 
     return NextResponse.json({ sessions });
   } catch {
@@ -86,7 +106,7 @@ export async function POST(request: NextRequest) {
 
     // Create session ID and store metadata in Redis
     const sessionId = `${session.userId}-${fileId}-${Date.now()}`;
-    const metaKey = `collab:session:${sessionId}:meta`;
+    const metaKey = collabKeys.meta(sessionId);
 
     await redis.hset(metaKey, {
       fileId,
@@ -97,7 +117,8 @@ export async function POST(request: NextRequest) {
       content: file.content ?? '',
       createdAt: new Date().toISOString(),
     });
-    await redis.expire(metaKey, COLLAB_TTL);
+    await redis.expire(metaKey, COLLAB_TTL_SECONDS);
+    await indexCollabSession(sessionId, [session.userId, inviteeId]);
 
     // Store the starting document for conflict-free collaborative editing
     await seedCollabDocument(sessionId, file.content ?? '');
@@ -123,36 +144,53 @@ export async function POST(request: NextRequest) {
   }
 }
 
+// PUT /api/social/collab?sessionId=xxx — Save the shared document to the file.
+// Any member of the session may call it, so the work is saved even when the
+// file's owner is not online.
+export async function PUT(request: NextRequest) {
+  try {
+    const session = await getSession();
+    if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+
+    const sessionId = sessionIdFrom(request);
+    if (!sessionId) return NextResponse.json({ error: 'sessionId is required' }, { status: 400 });
+
+    const meta = await getCollabMeta(sessionId);
+    if (!meta || !canAccessCollab(meta, session.userId)) {
+      return NextResponse.json({ error: 'Session not found' }, { status: 404 });
+    }
+
+    if (!(await saveCollabToFile(sessionId, meta))) {
+      return NextResponse.json({ error: 'The file no longer exists' }, { status: 410 });
+    }
+
+    return NextResponse.json({ success: true });
+  } catch {
+    return NextResponse.json({ error: 'Failed to save' }, { status: 500 });
+  }
+}
+
 // DELETE /api/social/collab?sessionId=xxx — End a collab session
 export async function DELETE(request: NextRequest) {
   try {
     const session = await getSession();
     if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
-    const { searchParams } = new URL(request.url);
-    const sessionId = searchParams.get('sessionId');
-
+    const sessionId = sessionIdFrom(request);
     if (!sessionId) {
       return NextResponse.json({ error: 'sessionId is required' }, { status: 400 });
     }
 
-    const metaKey = `collab:session:${sessionId}:meta`;
-    const meta = await redis.hgetall(metaKey);
-
+    const meta = await getCollabMeta(sessionId);
     if (!meta || meta.ownerId !== session.userId) {
       return NextResponse.json({ error: 'Session not found or not owned by you' }, { status: 404 });
     }
 
     // Save final content back to the file
-    if (meta.fileId) {
-      const finalContent = await getCollabText(sessionId, meta.content ?? '');
-      await prisma.fsNode.update({
-        where: { id: meta.fileId },
-        data: { content: finalContent },
-      });
-    }
+    if (meta.fileId) await saveCollabToFile(sessionId, meta);
 
     await deleteCollabDocument(sessionId);
+    await unindexCollabSession(sessionId, [meta.ownerId, ...meta.participants]);
 
     return NextResponse.json({ success: true });
   } catch {

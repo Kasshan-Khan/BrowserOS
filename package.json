@@ -8,7 +8,7 @@
     "start": "cross-env NODE_ENV=production tsx --conditions react-server server.ts",
     "lint": "next lint",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test tests/ssrf.test.ts tests/origin.test.ts tests/collab.test.ts tests/validation.test.ts",
+    "test": "tsx --test tests/ssrf.test.ts tests/origin.test.ts tests/collab.test.ts tests/validation.test.ts tests/window-store.test.ts",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",
     "prisma:deploy": "prisma migrate deploy",

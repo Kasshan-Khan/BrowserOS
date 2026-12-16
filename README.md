@@ -4,17 +4,17 @@ A production-grade, web-based operating system built with Next.js 15, TypeScript
 
 ## 🚀 Features
 
-- **Authentication & Security** — Secure session-based auth with Argon2id hashing, HTTP-only cookies, Origin-checked CSRF protection, sliding sessions, and sliding-window rate limiting. The built-in web browser's proxy requires login, blocks internal network addresses (SSRF protection) and sandboxes every proxied page.
+- **Authentication & Security** — Secure session-based auth with Argon2id hashing, HTTP-only cookies, Origin-checked CSRF protection, sliding sessions (re-checked against the database every 5 minutes, so deactivated users are signed out), and sliding-window rate limiting. The built-in web browser's proxy requires login, blocks internal network addresses (SSRF protection) and sandboxes every proxied page.
 - **Desktop Environment** — Wallpaper themes, desktop icons, right-click context menus, drag-and-drop positioning, and persistent layout synced across devices.
 - **Window Manager** — Resizable, draggable, multi-instance windows with z-index stacking and macOS-style traffic light controls.
 - **Virtual File System** — Nested directories, search, move/copy/delete/rename, RBAC permissions (Owner/Editor/Viewer), and soft deletes.
 - **Built-in Applications** — File Explorer, Terminal, Text Editor, Notes, Calculator, Settings.
 - **Messaging & Socials** — Real-time messaging, group chats, friends lists, typing indicators, and online/offline presence status.
 - **Video & Voice Calls (WebRTC)** — Peer-to-peer encrypted video, voice, and screen-sharing using custom WebRTC signaling.
-- **Collab Editor** — Real-time collaborative text editing backed by a Yjs CRDT, so simultaneous edits from several users merge instead of overwriting each other.
+- **Collab Editor** — Real-time collaborative text editing backed by a Yjs CRDT, so simultaneous edits from several users merge instead of overwriting each other. Any participant's edits are saved to the file, even when its owner is offline.
 - **Plugin Architecture** — Applications are dynamically registerable via a self-contained app registry.
 - **Global Search** — `Ctrl+Space` (or `Cmd+Space`) overlay with instant app search and async file search.
-- **Realtime Sync** — Multi-device desktop, file, and message syncing via Socket.IO + Redis Pub/Sub.
+- **Realtime Sync** — Multi-device desktop, file, and message syncing via Socket.IO + Redis Pub/Sub. Lost connections retry indefinitely with backoff, reconnect at once when the network returns, and show a "Reconnecting…" indicator.
 
 ## 🛠 Tech Stack
 

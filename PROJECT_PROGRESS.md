@@ -84,9 +84,12 @@
 - Desktop events: wallpaper change, layout update → synced across tabs/devices
 - FS events: node created/updated/deleted/moved → synced in real-time
 - `useSocket` hook — auto-connects on authentication, handles all events
+- Reconnection never gives up: exponential backoff (1s → 30s, randomised), immediate retry on `online` / tab visible, "Reconnecting…" indicator after 2s offline
 - `useWindowPersistence` — debounced window state sync
 - `useDesktopLayoutPersistence` — debounced layout sync
 - Collab Editor on a Yjs CRDT: small updates per edit, simultaneous edits merge; per-session update log in Redis (compacted), late joiners get the merged document, offline edits resync on reconnect
+- Collab saving: any session member saves via `PUT /api/social/collab`, which writes the server's merged document to the owner's file (owner can be offline; invitees get no direct file access)
+- Collab sessions indexed per user in Redis (`collab:user:{id}:sessions`) instead of scanning all keys with `KEYS`
 
 ### Phase 8 — Search ✅
 - `GET /api/search` — Unified search endpoint (files)
@@ -103,6 +106,7 @@
 - RBAC on all VFS operations (OWNER/EDITOR/VIEWER)
 - CSRF protection: middleware rejects cross-origin POST/PUT/PATCH/DELETE on `/api/*` (Origin / Sec-Fetch-Site check)
 - Sliding sessions: Redis TTL, DB `expiresAt` and cookie are extended on activity; DB fallback when Redis loses a session (HTTP and Socket.IO)
+- Cached sessions re-checked against the database every 5 minutes: deleted sessions and deactivated users are signed out, and their open sockets disconnected
 - Expired-session redirect loop fixed (`/login?session_expired=1` clears the stale cookie)
 - Browser proxy: login required, internal/private addresses blocked on every redirect hop (SSRF), proxied pages sandboxed (`CSP: sandbox`), upstream headers allowlisted
 - Socket.IO authorization: origin check on connect, group/collab room membership checks, call signaling only between friends or group members, sender IDs set by the server

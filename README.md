@@ -68,13 +68,19 @@ npm run prisma:seed
 npm run dev
 ```
 
-Run the unit tests (security guards and collaborative-editing merge logic):
+Run the unit tests (security guards, collaborative-editing merge logic, window manager, file-system repair):
 
 ```bash
 npm test
 ```
 
-Every push to `main` and every pull request is checked by GitHub Actions (`.github/workflows/ci.yml`): typecheck, unit tests, migrations applied to a fresh database and compared with `schema.prisma`, and a production build.
+Run the end-to-end suite against a running local server (`npm run build && npm start` first). It signs up throwaway users and deletes them afterwards, and refuses to run unless the app, database and Redis are on localhost:
+
+```bash
+npm run test:e2e
+```
+
+Every push to `main` and every pull request is checked by GitHub Actions (`.github/workflows/ci.yml`): typecheck, unit tests, migrations applied to a fresh database and compared with `schema.prisma`, a production build, and the end-to-end suite against the built app with its own Postgres and Redis.
 
 Prisma settings (schema path, migrations, seed command) live in `prisma.config.ts`, which also loads `.env` for the Prisma CLI.
 
@@ -122,6 +128,11 @@ Save and deploy! BrowserOS will boot up, connect to your cloud databases, and ha
 
 ### Health check & keeping Supabase awake
 `GET /api/health` checks the database and Redis and returns `200` (or `503` if either is down). A free Supabase project pauses after a week without activity, and deploys then fail with `P1001`. Point an uptime monitor at `/api/health` (daily is enough) so the database stays active.
+
+### Repairing file-system damage (one time)
+Before commit `48295db`, deleting, renaming or moving a folder also changed other users' files at the same path (every user has `/home/Documents`, …). Files are only soft-deleted, so they can be restored. `npm run repair:vfs` restores files that someone else's delete removed (a restored file whose name was reused becomes `name (restored).ext`), keeps files their owner deleted, and recomputes every stored path from the folder tree.
+
+It only previews. To make the changes, in one transaction, add `-- --apply`. Run it from your machine with `DATABASE_URL` set to the Session pooler URL, as for `prisma migrate deploy`. A second run reports nothing to repair.
 
 ### Troubleshooting deploys
 | Error | Cause | Fix |

@@ -86,6 +86,7 @@
 - `useSocket` hook — auto-connects on authentication, handles all events
 - `useWindowPersistence` — debounced window state sync
 - `useDesktopLayoutPersistence` — debounced layout sync
+- Collab Editor on a Yjs CRDT: small updates per edit, simultaneous edits merge; per-session update log in Redis (compacted), late joiners get the merged document, offline edits resync on reconnect
 
 ### Phase 8 — Search ✅
 - `GET /api/search` — Unified search endpoint (files)
@@ -100,7 +101,12 @@
 - Redis sliding-window rate limiting on auth endpoints
 - Zod validation on all API inputs
 - RBAC on all VFS operations (OWNER/EDITOR/VIEWER)
-- CSRF token infrastructure (generateCsrfToken/validateCsrfToken)
+- CSRF protection: middleware rejects cross-origin POST/PUT/PATCH/DELETE on `/api/*` (Origin / Sec-Fetch-Site check)
+- Sliding sessions: Redis TTL, DB `expiresAt` and cookie are extended on activity; DB fallback when Redis loses a session (HTTP and Socket.IO)
+- Expired-session redirect loop fixed (`/login?session_expired=1` clears the stale cookie)
+- Browser proxy: login required, internal/private addresses blocked on every redirect hop (SSRF), proxied pages sandboxed (`CSP: sandbox`), upstream headers allowlisted
+- Socket.IO authorization: origin check on connect, group/collab room membership checks, call signaling only between friends or group members, sender IDs set by the server
+- Socket handlers registered before async setup (no lost events after connect) and crash-safe (errors logged, never unhandled)
 - Audit log on all auth, FS, desktop events
 - `server-only` markers on all server modules
 - CSP + security headers in next.config.ts
@@ -114,9 +120,8 @@
 - [ ] Email service integration (for password reset emails)
 - [ ] File upload support (binary files, images)
 - [ ] Drag-and-drop between File Explorer and desktop
-- [ ] Socket.IO custom server setup (for production)
 - [ ] E2E tests (Playwright)
-- [ ] Unit tests for VFS logic and auth
+- [ ] Unit tests for VFS logic and auth (security guards and collab merge logic are covered: `npm test`)
 - [ ] Docker production image
 - [ ] CI/CD pipeline
 
@@ -126,7 +131,6 @@
 
 - Docker Desktop has an I/O error on this machine — restart Docker Desktop to fix
 - argon2 native bindings require `npm install --ignore-scripts=false` in a clean environment
-- Socket.IO requires a custom Next.js server in production (currently configured for dev)
 
 ---
 
@@ -155,6 +159,14 @@
 ### ADR-006: server-only module isolation
 **Decision:** Mark all server modules with `import 'server-only'` and isolate constants.
 **Rationale:** Prevents native Node.js modules (ioredis, argon2) from being bundled client-side.
+
+### ADR-007: Yjs CRDT for collaborative editing
+**Decision:** Collab Editor syncs Yjs updates; the server stores them as a list in Redis instead of one in-memory document.
+**Rationale:** Sending the whole text on every keystroke lost concurrent edits (last write won). CRDT updates merge in any order, and keeping the log in Redis works across multiple server instances.
+
+### ADR-008: Origin-header CSRF defense
+**Decision:** Middleware checks `Origin` / `Sec-Fetch-Site` on state-changing API calls instead of CSRF tokens.
+**Rationale:** Same protection with SameSite=Lax cookies, no client changes, and nothing to store per session.
 
 ---
 

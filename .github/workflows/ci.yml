@@ -19,7 +19,7 @@ jobs:
   check:
     name: Typecheck, test, migrate, build, end-to-end
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 25
 
     # Throwaway database and cache, used by the migration check and the
     # end-to-end tests
@@ -98,6 +98,24 @@ jobs:
       - name: End-to-end tests
         run: npm run test:e2e
 
+      - name: Install Chromium for the browser tests
+        run: npx playwright install --with-deps chromium
+
+      - name: Browser UI tests
+        run: npm run test:ui
+
       - name: Server log
         if: failure()
         run: cat server.log || true
+
+      # Screenshots and traces of failed browser tests (open the trace with
+      # npx playwright show-trace)
+      - name: Browser test report
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: playwright-report
+          path: |
+            playwright-report/
+            test-results/
+          retention-days: 7

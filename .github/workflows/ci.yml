@@ -17,11 +17,12 @@ concurrency:
 
 jobs:
   check:
-    name: Typecheck, test, migrate, build
+    name: Typecheck, test, migrate, build, end-to-end
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
 
-    # Throwaway database, used only to check the migrations
+    # Throwaway database and cache, used by the migration check and the
+    # end-to-end tests
     services:
       postgres:
         image: postgres:16-alpine
@@ -36,9 +37,21 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
 
     env:
       DATABASE_URL: postgresql://browseros:browseros@localhost:5432/browseros?schema=public
+      REDIS_URL: redis://localhost:6379
+      NEXT_PUBLIC_APP_URL: http://localhost:3000
+      NEXT_PUBLIC_SOCKET_URL: http://localhost:3000
       NEXT_TELEMETRY_DISABLED: 1
 
     steps:
@@ -69,3 +82,19 @@ jobs:
 
       - name: Build
         run: npm run build
+
+      - name: Start the app
+        run: |
+          npm start > server.log 2>&1 &
+          for i in $(seq 1 60); do
+            curl -sf http://localhost:3000/api/health > /dev/null && exit 0
+            sleep 1
+          done
+          echo "App did not become healthy"; cat server.log; exit 1
+
+      - name: End-to-end tests
+        run: npm run test:e2e
+
+      - name: Server log
+        if: failure()
+        run: cat server.log || true

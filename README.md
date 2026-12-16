@@ -84,7 +84,7 @@ BrowserOS is designed to be easily deployed to serverful hosting platforms like 
 
 ### Step 1: Provision Cloud Databases (Free Tier)
 1. **PostgreSQL**: Go to [Supabase](https://supabase.com) and create a free project. 
-   - *Crucial for Render:* Render does not support IPv6. Go to Supabase Database Settings -> Connection Pooling, select **Session mode** (port 5432), and use that `pooler.supabase.com` URL.
+   - *Crucial for Render:* Render does not support IPv6. Go to Supabase Database Settings -> Connection Pooling, select **Session mode** (port 5432), and use that `pooler.supabase.com` URL. The direct connection host (`db.<project-ref>.supabase.co`) is IPv6-only and fails on Render with `P1001`.
 2. **Redis**: Go to [Upstash](https://upstash.com) and create a free Redis database. Ensure you use the `rediss://` protocol for TLS encryption.
 
 ### Step 2: Deploy on Render
@@ -118,6 +118,15 @@ Save and deploy! BrowserOS will boot up, connect to your cloud databases, and ha
 
 ### Health check & keeping Supabase awake
 `GET /api/health` checks the database and Redis and returns `200` (or `503` if either is down). A free Supabase project pauses after a week without activity, and deploys then fail with `P1001`. Point an uptime monitor at `/api/health` (daily is enough) so the database stays active.
+
+### Troubleshooting deploys
+| Error | Cause | Fix |
+| :--- | :--- | :--- |
+| `P1001: Can't reach database server` | Supabase project paused, or `DATABASE_URL` uses the IPv6-only direct host `db.<ref>.supabase.co` | Restore the project in Supabase; use the Session pooler URL |
+| `P1013: The provided database string is invalid` | `DATABASE_URL` is not a `postgresql://` connection string (e.g. the `https://<ref>.supabase.co` API URL), or the password has unencoded characters | Copy the Session pooler URI; encode `@` as `%40`, `#` as `%23` |
+| `P3005: The database schema is not empty` | The database was created with `db push` and has no migration history | Baseline it once: `npx prisma migrate resolve --applied <migration>` for each folder in `prisma/migrations` whose tables already exist |
+
+If a build fails, Render keeps serving the previous version.
 
 ---
 

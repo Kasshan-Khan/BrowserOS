@@ -5,10 +5,14 @@ import { useDesktopStore, type DesktopIcon } from '@/store/desktop.store';
 import { useWindowStore } from '@/store/window.store';
 import { appRegistry } from '@/registry/app-registry';
 import { v4 as uuidv4 } from 'uuid';
+import { DesktopFiles, useDesktopFolder, desktopDropProps } from './DesktopFiles';
+import { useIsMobile } from '@/hooks/useIsMobile';
 
 export function DesktopIcons() {
   const { icons, moveIcon, showContextMenu, hideContextMenu } = useDesktopStore();
   const openWindow = useWindowStore((s) => s.openWindow);
+  const desktopFolder = useDesktopFolder();
+  const isMobile = useIsMobile();
 
   // Default icon positions if none are saved
   const allApps = appRegistry.getAll();
@@ -50,6 +54,18 @@ export function DesktopIcons() {
     [openWindow, hideContextMenu]
   );
 
+  // Phones: a tap brings back the app's window if it has one
+  const handleTap = useCallback(
+    (appId: string) => {
+      const existing = useWindowStore.getState().windows
+        .filter((w) => w.appId === appId)
+        .sort((a, b) => b.zIndex - a.zIndex)[0];
+      if (existing) useWindowStore.getState().focusWindow(existing.instanceId);
+      else handleDoubleClick(appId);
+    },
+    [handleDoubleClick]
+  );
+
   const handleIconContextMenu = useCallback(
     (e: React.MouseEvent, appId: string) => {
       e.preventDefault();
@@ -59,8 +75,40 @@ export function DesktopIcons() {
     [showContextMenu]
   );
 
+  if (isMobile) {
+    // Home screen: apps, then the Desktop folder's files, in a scrolling grid
+    return (
+      <div className="absolute inset-0 overflow-y-auto px-3 pt-6 pb-4" style={{ bottom: 48 }} aria-label="Home screen">
+        <div className="grid gap-y-5 gap-x-2" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(72px, 1fr))' }}>
+          {displayIcons.map((icon) => {
+            const app = appRegistry.get(icon.appId);
+            if (!app) return null;
+            return (
+              <button
+                key={icon.appId}
+                onClick={() => handleTap(icon.appId)}
+                className="flex flex-col items-center gap-1.5 active:scale-95 transition-transform"
+              >
+                <span
+                  className="w-14 h-14 rounded-2xl flex items-center justify-center text-3xl"
+                  style={{ background: 'rgba(255,255,255,0.08)', border: '1px solid rgba(255,255,255,0.12)' }}
+                >
+                  {app.icon}
+                </span>
+                <span className="text-xs text-center leading-tight" style={{ color: '#cdd6f4', textShadow: '0 1px 3px rgba(0,0,0,0.8)' }}>
+                  {app.name}
+                </span>
+              </button>
+            );
+          })}
+          <DesktopFiles {...desktopFolder} layout="grid" />
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <div className="absolute inset-0" style={{ bottom: 48 }}>
+    <div className="absolute inset-0" style={{ bottom: 48 }} {...desktopDropProps(desktopFolder.folder?.desktop.id)}>
       {displayIcons.map((icon) => {
         const app = appRegistry.get(icon.appId);
         if (!app) return null;
@@ -76,6 +124,7 @@ export function DesktopIcons() {
           />
         );
       })}
+      <DesktopFiles {...desktopFolder} />
     </div>
   );
 }

@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useRef } from 'react';
+import { notifyFsChanged } from '@/lib/client/fs';
 import { io, type Socket } from 'socket.io-client';
 import { useDesktopStore } from '@/store/desktop.store';
 import { useFsStore } from '@/store/fs.store';
@@ -106,18 +107,22 @@ function registerGlobalHandlers(socket: Socket): void {
   type FsNode = Parameters<ReturnType<typeof useFsStore.getState>['addNode']>[0];
   socket.on('fs:node_created', ({ node }: { node: FsNode }) => {
     if (node) useFsStore.getState().addNode(node);
+    notifyFsChanged();
   });
 
   socket.on('fs:node_updated', ({ node }: { node: Partial<FsNode> & { id: string } }) => {
     if (node?.id) useFsStore.getState().updateNode(node.id, node);
+    notifyFsChanged();
   });
 
   socket.on('fs:node_deleted', ({ nodeId }: { nodeId: string }) => {
     if (nodeId) useFsStore.getState().removeNode(nodeId);
+    notifyFsChanged();
   });
 
   socket.on('fs:node_moved', ({ node }: { node: Partial<FsNode> & { id: string } }) => {
     if (node?.id) useFsStore.getState().updateNode(node.id, node);
+    notifyFsChanged();
   });
 
   // Collab invites

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
+import { copyObject } from '@/lib/storage';
 import { prisma } from '@/lib/db';
 import { getSession } from '@/lib/auth/session';
 import { emitToUser, emitFsEvent, Events } from '@/lib/socket/server';
@@ -157,7 +158,7 @@ export async function PATCH(request: NextRequest) {
     });
 
     // Create a copy of the file in receiver's filesystem
-    const newNode = await prisma.fsNode.create({
+    let newNode = await prisma.fsNode.create({
       data: {
         name: sourceFile.name,
         type: 'FILE',
@@ -169,6 +170,18 @@ export async function PATCH(request: NextRequest) {
         path: homeDir ? `${homeDir.path}/${sourceFile.name}` : `/${sourceFile.name}`,
       },
     });
+
+    // Uploaded file: the receiver gets their own stored copy
+    if (sourceFile.storageKey) {
+      const key = `${session.userId}/${newNode.id}`;
+      try {
+        await copyObject(sourceFile.storageKey, key);
+      } catch (error) {
+        await prisma.fsNode.delete({ where: { id: newNode.id } }).catch(() => {});
+        throw error;
+      }
+      newNode = await prisma.fsNode.update({ where: { id: newNode.id }, data: { storageKey: key } });
+    }
 
     await prisma.fsPermission.create({
       data: {

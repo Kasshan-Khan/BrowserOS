@@ -1,6 +1,7 @@
 import { prisma } from '@/lib/db';
 import { assertPermission, PermissionError } from '@/lib/rbac';
 import { VfsError } from '@/lib/vfs/errors';
+import { copyObject } from '@/lib/storage';
 import type { FsNode, FsNodeType } from '@prisma/client';
 
 export type { FsNode };
@@ -143,6 +144,7 @@ export async function writeFile(
   const node = await prisma.fsNode.findUnique({ where: { id: nodeId } });
   if (!node || node.isDeleted) throw new VfsError('File not found', 404);
   if (node.type !== 'FILE') throw new VfsError('Cannot write to a directory');
+  if (node.storageKey) throw new VfsError('This file cannot be edited as text');
 
   return prisma.fsNode.update({
     where: { id: nodeId },
@@ -232,7 +234,7 @@ export async function copyNode(
   if (!node || node.isDeleted) throw new VfsError('Node not found', 404);
 
   const name = newName ?? `${node.name} (copy)`;
-  return createNode({
+  const copy = await createNode({
     name,
     type: node.type,
     parentId: newParentId ?? undefined,
@@ -240,6 +242,16 @@ export async function copyNode(
     content: node.content ?? undefined,
     mimeType: node.mimeType ?? undefined,
   });
+  if (!node.storageKey) return copy;
+  // Uploaded file: the copy gets its own stored object
+  const key = `${userId}/${copy.id}`;
+  try {
+    await copyObject(node.storageKey, key);
+  } catch (error) {
+    await prisma.fsNode.delete({ where: { id: copy.id } }).catch(() => {});
+    throw error;
+  }
+  return prisma.fsNode.update({ where: { id: copy.id }, data: { storageKey: key, size: node.size } });
 }
 
 // ─── Soft delete ──────────────────────────────────────────────────────────────

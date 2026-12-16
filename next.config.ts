@@ -74,6 +74,18 @@ const nextConfig: NextConfig = {
           },
         ],
       },
+      {
+        // Uploaded files (only images, PDF, audio, video and plain text are
+        // ever served inline). No scripts or connections at all; framed only
+        // by the file viewer. Not sandboxed: Chrome will not show PDFs then.
+        source: '/api/fs/:nodeId/download',
+        headers: [
+          {
+            key: 'Content-Security-Policy',
+            value: "default-src 'none'; img-src 'self'; media-src 'self'; style-src 'unsafe-inline'; frame-ancestors 'self'",
+          },
+        ],
+      },
     ];
   },
 

@@ -23,6 +23,8 @@ export interface AppDefinition {
   categories?: string[];
   /** Keyboard shortcut to open */
   shortcut?: string;
+  /** Opened from files only: not listed on the desktop, in search or in settings */
+  hidden?: boolean;
 }
 
 export interface AppWindowProps {
@@ -57,7 +59,7 @@ class AppRegistry {
   }
 
   getAll(): AppDefinition[] {
-    return Array.from(this.apps.values());
+    return Array.from(this.apps.values()).filter((app) => !app.hidden);
   }
 
   search(query: string): AppDefinition[] {

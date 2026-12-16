@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import { ZodError } from 'zod';
 import { PermissionError } from '@/lib/rbac';
 import { VfsError } from '@/lib/vfs/errors';
+import { StorageError } from '@/lib/storage';
 
 // ─── Standard API response shapes ────────────────────────────────────────────
 
@@ -49,6 +50,12 @@ export function serverError(message = 'Internal server error') {
 export function handleApiError(error: unknown): NextResponse {
   if (error instanceof VfsError) {
     return NextResponse.json({ ok: false, error: error.message }, { status: error.status });
+  }
+
+  if (error instanceof StorageError) {
+    console.error('[Storage]', error.message);
+    const status = error.status === 503 ? 503 : 502;
+    return NextResponse.json({ ok: false, error: status === 503 ? 'File storage is not set up' : 'File storage is unavailable, try again' }, { status });
   }
 
   if (error instanceof ZodError) {

@@ -179,6 +179,7 @@ model FsNode {
   content     String?    // For files: text content (or blob reference)
   mimeType    String?    // e.g. "text/plain", "application/json"
   size        Int        @default(0)  // bytes
+  storageKey  String?    // Uploaded files: object key in Supabase Storage (content is then null)
   isDeleted   Boolean    @default(false)
   deletedAt   DateTime?
   path        String     // Denormalized full path for fast lookups: /home/user/docs

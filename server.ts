@@ -1,6 +1,5 @@
 import './env';
 import { createServer } from 'http';
-import { parse } from 'url';
 import next from 'next';
 import { initSocketIO } from './lib/socket/server';
 import { CLIENT_IP_HEADER, clientIpFrom, isPrivateAddress } from './lib/client-ip';
@@ -23,8 +22,8 @@ app.prepare().then(() => {
         warnedNoClientIp = true;
         console.warn('[client-ip] Requests come through a proxy without CF-Connecting-IP: all clients share one rate limit');
       }
-      const parsedUrl = parse(req.url!, true);
-      handle(req, res, parsedUrl);
+      // Next parses the URL itself (url.parse() is deprecated)
+      handle(req, res);
     } catch (err) {
       console.error('Error occurred handling', req.url, err);
       res.statusCode = 500;

@@ -125,7 +125,8 @@
 - [ ] E2E tests (Playwright)
 - [ ] Unit tests for VFS logic and auth (security guards and collab merge logic are covered: `npm test`)
 - [ ] Docker production image
-- [ ] CI/CD pipeline
+- [ ] CI pipeline (typecheck, tests and build on every push; Render already deploys `main`)
+- [ ] Move Prisma config from `package.json#prisma` to `prisma.config.ts` (deprecated, removed in Prisma 7)
 
 ---
 
@@ -133,6 +134,8 @@
 
 - Docker Desktop has an I/O error on this machine — restart Docker Desktop to fix
 - argon2 native bindings require `npm install --ignore-scripts=false` in a clean environment
+- Free Supabase projects pause after a week without activity and deploys then fail with `P1001`; keep an uptime monitor on `/api/health`
+- Render has no IPv6: `DATABASE_URL` must use the Supabase Session pooler, not the direct `db.<ref>.supabase.co` host
 
 ---
 

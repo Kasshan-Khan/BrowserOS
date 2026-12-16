@@ -49,6 +49,55 @@ const check = (name, cond, extra = '') => {
 const skip = (name, reason) => { skipped++; console.log(`  SKIP ${name} (${reason})`); };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// ─── Supabase Storage stand-in ───────────────────────────────────────────────
+// Implements the Storage REST calls lib/storage.ts makes, so uploads can be
+// tested without a Supabase project. Used when SUPABASE_URL is on localhost.
+
+function startStorageMock() {
+  let url;
+  try { url = new URL(process.env.SUPABASE_URL || process.env.NEXT_PUBLIC_SUPABASE_URL || ''); } catch { return null; }
+  if (!LOCAL_HOSTS.has(url.hostname) || !url.port) return null;
+  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const buckets = new Set();
+  const objects = new Map(); // "bucket/key" -> { body, type }
+  const server = require('http').createServer(async (req, res) => {
+    const chunks = [];
+    for await (const c of req) chunks.push(c);
+    const body = Buffer.concat(chunks);
+    const send = (status, json) => { res.writeHead(status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(json)); };
+    if (!key || req.headers.apikey !== key) return send(401, { error: 'bad key' });
+    const path = decodeURIComponent(new URL(req.url, 'http://x').pathname.replace(/^\/storage\/v1/, ''));
+    let m;
+    if (req.method === 'GET' && (m = path.match(/^\/bucket\/([^/]+)$/))) return buckets.has(m[1]) ? send(200, { id: m[1] }) : send(404, { error: 'Bucket not found' });
+    if (req.method === 'POST' && path === '/bucket') { const { id } = JSON.parse(body); buckets.add(id); return send(200, { name: id }); }
+    if (req.method === 'POST' && path === '/object/copy') {
+      const { bucketId, sourceKey, destinationKey } = JSON.parse(body);
+      const src = objects.get(`${bucketId}/${sourceKey}`);
+      if (!src) return send(404, { error: 'not found' });
+      objects.set(`${bucketId}/${destinationKey}`, src);
+      return send(200, { Key: destinationKey });
+    }
+    if (req.method === 'POST' && (m = path.match(/^\/object\/([^/]+)\/(.+)$/))) {
+      if (!buckets.has(m[1])) return send(404, { error: 'Bucket not found' });
+      objects.set(`${m[1]}/${m[2]}`, { body, type: req.headers['content-type'] });
+      return send(200, { Key: m[2] });
+    }
+    if (req.method === 'GET' && (m = path.match(/^\/object\/authenticated\/([^/]+)\/(.+)$/))) {
+      const o = objects.get(`${m[1]}/${m[2]}`);
+      if (!o) return send(400, { error: 'Object not found' });
+      res.writeHead(200, { 'Content-Type': o.type, 'Content-Length': o.body.length });
+      return res.end(o.body);
+    }
+    if (req.method === 'DELETE' && (m = path.match(/^\/object\/([^/]+)$/))) {
+      for (const p of JSON.parse(body).prefixes) objects.delete(`${m[1]}/${p}`);
+      return send(200, []);
+    }
+    send(404, { error: `unhandled ${req.method} ${path}` });
+  });
+  server.listen(Number(url.port));
+  return { server, objects, buckets };
+}
+
 // ─── HTTP helpers ────────────────────────────────────────────────────────────
 
 async function api(user, method, url, body, headers = {}) {
@@ -76,6 +125,12 @@ function tokenFrom(res) {
     if (m && m[1]) return m[1];
   }
   return null;
+}
+
+/** Resets the auth rate limits (the suite only ever runs against a local Redis). */
+async function clearAuthLimits(redis) {
+  const keys = await redis.keys('rate_limit:auth:*');
+  if (keys.length > 0) await redis.del(...keys);
 }
 
 async function getUser(role) {
@@ -146,7 +201,9 @@ async function cleanup(prisma, redis, users) {
   const prisma = new PrismaClient();
   const redis = new Redis(process.env.REDIS_URL);
   const users = [];
+  const storage = startStorageMock();
   try {
+    await clearAuthLimits(redis); // repeated local runs would hit the signup limit
     const alice = await getUser('alice'); users.push(alice);
     const bob = await getUser('bob'); users.push(bob);
     const carol = await getUser('carol'); users.push(carol);
@@ -392,6 +449,54 @@ async function cleanup(prisma, redis, users) {
     const stale = await fetch(BASE + '/desktop', { redirect: 'manual', headers: { Cookie: '__bos_session=deadbeef' } });
     check('invalid session -> /login?session_expired=1', stale.status === 307 && /session_expired=1/.test(stale.headers.get('location') || ''), `${stale.status} ${stale.headers.get('location')}`);
 
+    // ── Uploads ──
+    console.log('\nUploads');
+    const upload = async (user, name, type, bytes, parentId) => {
+      const form = new FormData();
+      form.append('file', new Blob([bytes], { type }), name);
+      if (parentId) form.append('parentId', parentId);
+      const res = await fetch(BASE + '/api/fs/upload', { method: 'POST', body: form, headers: { Cookie: `__bos_session=${user.token}`, Origin: ORIGIN } });
+      const text = await res.text(); let json = null; try { json = JSON.parse(text); } catch {}
+      return { status: res.status, json, text };
+    };
+    const download = (user, id, q = '') => fetch(BASE + `/api/fs/${id}/download${q}`, { headers: { Cookie: `__bos_session=${user.token}` } });
+    const txt = await upload(alice, `e2e-up-${RUN_ID}.txt`, 'text/plain', 'hello upload ✓');
+    check('a text file uploads into the database', txt.status === 201 && txt.json?.data?.node?.content === 'hello upload ✓' && !txt.json.data.node.storageKey, `${txt.status} ${txt.text.slice(0, 150)}`);
+    const txtId = txt.json?.data?.node?.id;
+    const dl = await download(alice, txtId);
+    check('a text file downloads inline, with scripts blocked', dl.status === 200 && (await dl.text()) === 'hello upload ✓' && /^inline/.test(dl.headers.get('content-disposition') || '') && /default-src 'none'/.test(dl.headers.get('content-security-policy') || '') && !/script-src/.test(dl.headers.get('content-security-policy') || ''),
+      `${dl.status} ${dl.headers.get('content-disposition')}`);
+    check('another user cannot download it', [403, 404].includes((await download(bob, txtId)).status));
+    const html = await upload(alice, `e2e-page-${RUN_ID}.html`, 'text/html', '<script>alert(1)</script>');
+    const htmlDl = await download(alice, html.json?.data?.node?.id);
+    check('HTML is only ever a download, never shown on this origin',
+      htmlDl.status === 200 && /^attachment/.test(htmlDl.headers.get('content-disposition') || '') && htmlDl.headers.get('content-type') === 'application/octet-stream',
+      `${htmlDl.status} ${htmlDl.headers.get('content-type')}`);
+    check('a duplicate name is refused', (await upload(alice, `e2e-up-${RUN_ID}.txt`, 'text/plain', 'again')).status === 409);
+    const big = await upload(alice, 'big.bin', 'application/octet-stream', new Uint8Array(10 * 1024 * 1024 + 1));
+    check('files over 10 MB are refused', big.status === 413, big.status);
+    const png = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d, 1, 2, 3, 0xff]);
+    const bin = await upload(alice, `e2e-img-${RUN_ID}.png`, 'image/png', png);
+    if (!storage) {
+      check('without storage, other files are refused with a clear message', bin.status === 503 && /storage is not set up/.test(bin.text), `${bin.status} ${bin.text.slice(0, 150)}`);
+      skip('stored file checks', 'SUPABASE_URL is not a local storage stand-in');
+    } else {
+      const node = bin.json?.data?.node;
+      check('an image uploads to storage', bin.status === 201 && node?.storageKey === `${alice.id}/${node?.id}` && node?.content === null && node?.size === png.length, `${bin.status} ${bin.text.slice(0, 150)}`);
+      check('the bucket was created and the object stored', storage.buckets.size === 1 && [...storage.objects.keys()].some((k) => k.endsWith(node?.storageKey)));
+      const imgDl = await download(alice, node?.id);
+      const bytes = new Uint8Array(await imgDl.arrayBuffer());
+      check('the image downloads byte for byte, inline', imgDl.status === 200 && Buffer.from(bytes).equals(Buffer.from(png)) && imgDl.headers.get('content-type') === 'image/png' && /^inline/.test(imgDl.headers.get('content-disposition') || ''), imgDl.status);
+      check('?download=1 makes it a download', /^attachment/.test((await download(alice, node?.id, '?download=1')).headers.get('content-disposition') || ''));
+      check('another user cannot download the stored file', [403, 404].includes((await download(bob, node?.id)).status));
+      const edit = await api(alice, 'PATCH', `/api/fs/${node?.id}`, { content: 'overwrite' });
+      check('a stored file cannot be overwritten as text', edit.status === 400, edit.status);
+      const copy = await api(alice, 'POST', `/api/fs/${node?.id}/copy`, { newParentId: null });
+      const copyNode = copy.json?.data?.node;
+      const copyDl = copyNode ? new Uint8Array(await (await download(alice, copyNode.id)).arrayBuffer()) : null;
+      check('a copy gets its own stored object with the same bytes', [200, 201].includes(copy.status) && copyNode?.storageKey && copyNode.storageKey !== node?.storageKey && copyDl && Buffer.from(copyDl).equals(Buffer.from(png)), `${copy.status} ${copy.text.slice(0, 150)}`);
+    }
+
     // ── Deactivated users ──
     console.log('\nDeactivation');
     await api(carol, 'GET', '/api/social/collab'); // starts the 5-minute trust window
@@ -412,6 +517,40 @@ async function cleanup(prisma, redis, users) {
     check('active users pass the re-check', aliceOk.status === 200 && aliceRecheck.status === 200, aliceRecheck.status);
     await prisma.user.update({ where: { id: carol.id }, data: { isActive: true } });
 
+    // ── Password reset ──
+    console.log('\nPassword reset');
+    await clearAuthLimits(redis); // this section makes several auth requests
+    const carolEmail = `${carol.name}@e2e.test`;
+    const generic = 'If an account with that email exists, a reset link has been sent.';
+    const reqKnown = await api(null, 'POST', '/api/auth/reset-password', { email: carolEmail });
+    const reqUnknown = await api(null, 'POST', '/api/auth/reset-password', { email: `nobody_${RUN_ID}@e2e.test` });
+    check('reset request gives the same answer for known and unknown emails',
+      reqKnown.status === 200 && reqUnknown.status === 200 && reqKnown.json?.data?.message === generic && reqUnknown.json?.data?.message === generic,
+      `${reqKnown.status} ${reqUnknown.status}`);
+    const stored = await prisma.passwordResetToken.findMany({ where: { userId: carol.id } });
+    check('one reset token stored, as a hash', stored.length === 1 && /^[0-9a-f]{64}$/.test(stored[0].token), stored.length);
+    await api(null, 'POST', '/api/auth/reset-password', { email: carolEmail });
+    check('a new request replaces the unused token', (await prisma.passwordResetToken.count({ where: { userId: carol.id, usedAt: null } })) === 1);
+    // The emailed link carries the raw token; plant one whose hash is known
+    const sha = (t) => crypto.createHash('sha256').update(t).digest('hex');
+    const rawToken = crypto.randomBytes(32).toString('hex');
+    await prisma.passwordResetToken.create({ data: { userId: carol.id, token: sha(rawToken), expiresAt: new Date(Date.now() + 3600_000) } });
+    const storedHash = await api(null, 'POST', '/api/auth/reset-password', { token: stored[0].token, password: 'Another-pass-123!' });
+    check('the stored hash itself does not work as a token', storedHash.status === 400, storedHash.status);
+    const newPassword = crypto.randomBytes(12).toString('hex') + 'A1!';
+    const done = await api(null, 'POST', '/api/auth/reset-password', { token: rawToken, password: newPassword });
+    check('reset with the emailed token works', done.status === 200, `${done.status} ${done.text.slice(0, 150)}`);
+    check('reset signs out existing sessions', (await api(carol, 'GET', '/api/auth/me')).status === 401);
+    const again = await api(null, 'POST', '/api/auth/reset-password', { token: rawToken, password: newPassword });
+    check('a used token cannot be used again', again.status === 400, again.status);
+    check('every open token of the account is used up', (await prisma.passwordResetToken.count({ where: { userId: carol.id, usedAt: null } })) === 0);
+    const login = await api(null, 'POST', '/api/auth/login', { email: carolEmail, password: newPassword });
+    check('the new password logs in', login.status === 200, login.status);
+    const expiredRaw = crypto.randomBytes(32).toString('hex');
+    await prisma.passwordResetToken.create({ data: { userId: carol.id, token: sha(expiredRaw), expiresAt: new Date(Date.now() - 1000) } });
+    const expired = await api(null, 'POST', '/api/auth/reset-password', { token: expiredRaw, password: 'Another-pass-123!' });
+    check('an expired token is refused', expired.status === 400, expired.status);
+
 
     for (const s of [sa, sb, sc, sa3]) s.disconnect();
   } catch (err) {
@@ -419,6 +558,7 @@ async function cleanup(prisma, redis, users) {
     console.error('Script error:', err);
   } finally {
     await cleanup(prisma, redis, users).catch((err) => console.error('Clean-up failed:', err));
+    storage?.server.close();
     await prisma.$disconnect();
     redis.disconnect();
   }

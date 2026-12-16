@@ -52,6 +52,9 @@ jobs:
       REDIS_URL: redis://localhost:6379
       NEXT_PUBLIC_APP_URL: http://localhost:3000
       NEXT_PUBLIC_SOCKET_URL: http://localhost:3000
+      # Uploads go to a Supabase Storage stand-in that the end-to-end tests run
+      SUPABASE_URL: http://localhost:54329
+      SUPABASE_SERVICE_ROLE_KEY: e2e-storage-key
       NEXT_TELEMETRY_DISABLED: 1
 
     steps:

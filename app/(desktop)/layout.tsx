@@ -11,7 +11,9 @@ export default async function DesktopLayout({
   const session = await getSession();
 
   if (!session) {
-    redirect('/login');
+    // The flag tells middleware to clear the stale cookie; otherwise it would
+    // bounce the user straight back here (redirect loop).
+    redirect('/login?session_expired=1');
   }
 
   return (

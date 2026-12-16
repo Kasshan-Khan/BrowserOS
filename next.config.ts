@@ -2,7 +2,7 @@ import type { NextConfig } from 'next';
 
 const nextConfig: NextConfig = {
   // Native modules that must run server-side only
-  serverExternalPackages: ['argon2', 'ioredis', '@prisma/client', 'prisma', 'socket.io', '@socket.io/redis-adapter'],
+  serverExternalPackages: ['argon2', 'ioredis', '@prisma/client', 'prisma', 'socket.io', '@socket.io/redis-adapter', 'yjs'],
 
   // Webpack configuration to handle node: scheme
   webpack: (config, { isServer }) => {
@@ -66,8 +66,11 @@ const nextConfig: NextConfig = {
         source: '/api/proxy(.*)',
         headers: [
           {
+            // Keep in sync with PROXY_CSP in app/api/proxy/route.ts.
+            // `sandbox` gives proxied pages an opaque origin so their scripts
+            // can never act as this app.
             key: 'Content-Security-Policy',
-            value: "default-src * 'unsafe-inline' 'unsafe-eval' data: blob:; frame-ancestors 'self';",
+            value: "sandbox allow-scripts allow-forms allow-popups; default-src * 'unsafe-inline' 'unsafe-eval' data: blob:; frame-ancestors 'self'",
           },
         ],
       },

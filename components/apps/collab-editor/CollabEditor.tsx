@@ -7,6 +7,8 @@ import {
 import { useSocket } from '@/hooks/useSocket';
 import { useAuthStore } from '@/store/auth.store';
 import type { AppWindowProps } from '@/registry/app-registry';
+import type * as YModule from 'yjs';
+import { computeTextChange } from '@/lib/collab/text-diff';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -22,6 +24,25 @@ interface CollabSession {
   sessionId: string;
   fileId: string;
   fileName: string;
+}
+
+type CollabJoinResponse =
+  | { ok: true; state: ArrayBuffer | Uint8Array }
+  | { ok: false; error?: string };
+
+const REMOTE_ORIGIN = 'remote';
+const LOCAL_ORIGIN = 'local';
+
+function toUint8Array(data: ArrayBuffer | Uint8Array): Uint8Array {
+  return data instanceof Uint8Array ? data : new Uint8Array(data);
+}
+
+let yjsPromise: Promise<typeof YModule> | null = null;
+const loadYjs = () => (yjsPromise ??= import('yjs'));
+
+function updateHasChanges(Y: typeof YModule, update: Uint8Array): boolean {
+  const decoded = Y.decodeUpdate(update);
+  return decoded.structs.length > 0 || decoded.ds.clients.size > 0;
 }
 
 const CURSOR_COLORS = [
@@ -51,7 +72,6 @@ export default function CollabEditor({ instanceId, appState, onStateChange, onCl
   const [friends, setFriends] = useState<Array<{ id: string; username: string; displayName: string }>>([]);
 
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const isRemoteUpdateRef = useRef(false);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // ─── Load file ──────────────────────────────────────────────────────────────
@@ -70,109 +90,196 @@ export default function CollabEditor({ instanceId, appState, onStateChange, onCl
     }
   }, [fileId, session]);
 
-  // ─── Socket collab events ──────────────────────────────────────────────────
+  // ─── Collaborative document (Yjs CRDT) ─────────────────────────────────────
+  // Every edit is sent as a small Yjs update instead of the whole text, so
+  // people typing at the same time merge cleanly instead of overwriting.
+
+  const ydocRef = useRef<YModule.Doc | null>(null);
+  const saveRef = useRef<(value: string) => void>(() => {});
+  const appStateRef = useRef(appState);
+  appStateRef.current = appState;
+  const [collabReady, setCollabReady] = useState(false);
+  const [collabError, setCollabError] = useState('');
+
+  const scheduleAutosave = (value: string) => {
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    debounceRef.current = setTimeout(() => saveRef.current(value), 2000);
+  };
 
   useEffect(() => {
     if (!socket || !session) return;
 
-    // Join the collab room
-    socket.emit('collab:join', { sessionId: session.sessionId });
+    let stopped = false;
+    let teardown: (() => void) | null = null;
+    setCollabReady(false);
+    setCollabError('');
 
-    const onContentChange = ({ userId, username, content: newContent, cursorPos }: {
-      userId: string; username: string; content: string; cursorPos: number;
-    }) => {
-      if (userId === currentUser?.id) return;
-      isRemoteUpdateRef.current = true;
-      setContent(newContent);
-      // Update remote cursor
-      const lines = newContent.substring(0, cursorPos).split('\n');
-      const line = lines.length;
-      const column = lines[lines.length - 1].length;
-      setRemoteCursors((prev) => {
-        const existing = prev.find((c) => c.userId === userId);
-        const color = existing?.color ?? CURSOR_COLORS[prev.length % CURSOR_COLORS.length];
-        return [
-          ...prev.filter((c) => c.userId !== userId),
-          { userId, username, line, column, color },
-        ];
+    // Yjs is loaded in the browser only (never during server rendering)
+    const startCollab = (Y: typeof YModule): (() => void) => {
+      const sessionId = session.sessionId;
+      const doc = new Y.Doc();
+      const ytext = doc.getText('content');
+      ydocRef.current = doc;
+      let disposed = false;
+
+      // Apply an update from the server and show it, keeping the local cursor
+      // where it was relative to the surrounding text.
+      const applyRemote = (update: Uint8Array) => {
+        const ta = textareaRef.current;
+        const hadFocus = !!ta && document.activeElement === ta;
+        const relStart = ta ? Y.createRelativePositionFromTypeIndex(ytext, Math.min(ta.selectionStart, ytext.length)) : null;
+        const relEnd = ta ? Y.createRelativePositionFromTypeIndex(ytext, Math.min(ta.selectionEnd, ytext.length)) : null;
+
+        Y.applyUpdate(doc, update, REMOTE_ORIGIN);
+
+        const text = ytext.toString();
+        if (ta && ta.value !== text) {
+          // Write to the DOM right away so the next keystroke is diffed
+          // against what the user actually sees.
+          ta.value = text;
+          if (hadFocus && relStart && relEnd) {
+            const start = Y.createAbsolutePositionFromRelativePosition(relStart, doc)?.index ?? text.length;
+            const end = Y.createAbsolutePositionFromRelativePosition(relEnd, doc)?.index ?? start;
+            ta.setSelectionRange(start, end);
+          }
+        }
+        setContent(text);
+        return text;
+      };
+
+      const onDocUpdate = (update: Uint8Array, origin: unknown) => {
+        if (origin === REMOTE_ORIGIN) return;
+        socket.emit('collab:update', { sessionId, update });
+      };
+      doc.on('update', onDocUpdate);
+
+      const join = (attempt = 0) => {
+        socket.timeout(5000).emit('collab:join', { sessionId }, (err: Error | null, res: CollabJoinResponse) => {
+          if (disposed) return;
+          if (err) {
+            // No answer: retry a few times; a reconnect also triggers a re-join
+            if (attempt < 3 && socket.connected) join(attempt + 1);
+            return;
+          }
+          if (!res?.ok) {
+            // Session ended or expired: fall back to normal editing
+            setCollabError(res?.error ?? 'Could not join the session');
+            setSession(null);
+            onStateChange({ ...appStateRef.current, collabSession: null });
+            return;
+          }
+          const serverState = toUint8Array(res.state);
+          applyRemote(serverState);
+
+          // Send whatever we have that the server doesn't (edits made offline)
+          const missing = Y.encodeStateAsUpdate(doc, Y.encodeStateVectorFromUpdate(serverState));
+          if (updateHasChanges(Y, missing)) socket.emit('collab:update', { sessionId, update: missing });
+
+          setCollabReady(true);
+        });
+      };
+
+      const rejoin = () => join();
+      if (socket.connected) join();
+      socket.on('connect', rejoin); // re-join after a reconnect
+
+      const onRemoteUpdate = ({ update }: { userId: string; update: ArrayBuffer | Uint8Array }) => {
+        const text = applyRemote(toUint8Array(update));
+        scheduleAutosave(text);
+      };
+
+      const onCursorMove = ({ userId, username, line, column }: {
+        userId: string; username: string; line: number; column: number;
+      }) => {
+        if (userId === currentUser?.id) return;
+        setRemoteCursors((prev) => {
+          const existing = prev.find((c) => c.userId === userId);
+          const color = existing?.color ?? CURSOR_COLORS[prev.length % CURSOR_COLORS.length];
+          return [
+            ...prev.filter((c) => c.userId !== userId),
+            { userId, username, line, column, color },
+          ];
+        });
+      };
+
+      const onJoin = ({ username }: { userId: string; username: string }) => {
+        setParticipants((prev) => [...new Set([...prev, username])]);
+      };
+
+      const onLeave = ({ userId, username }: { userId: string; username: string }) => {
+        setParticipants((prev) => prev.filter((p) => p !== username));
+        setRemoteCursors((prev) => prev.filter((c) => c.userId !== userId));
+      };
+
+      const onInvite = ({ sessionId: newSessionId, fileId: fId, fileName: fName }: {
+        sessionId: string; fileId: string; fileName: string; fromDisplayName: string;
+      }) => {
+        // Auto-join if we receive an invite while editor is open
+        setSession({ sessionId: newSessionId, fileId: fId, fileName: fName });
+        setFileId(fId);
+        setFileName(fName);
+      };
+
+      socket.on('collab:update', onRemoteUpdate);
+      socket.on('collab:cursor_move', onCursorMove);
+      socket.on('collab:join', onJoin);
+      socket.on('collab:leave', onLeave);
+      socket.on('collab:invite', onInvite);
+
+      return () => {
+        disposed = true;
+        socket.emit('collab:leave', { sessionId });
+        socket.off('connect', rejoin);
+        socket.off('collab:update', onRemoteUpdate);
+        socket.off('collab:cursor_move', onCursorMove);
+        socket.off('collab:join', onJoin);
+        socket.off('collab:leave', onLeave);
+        socket.off('collab:invite', onInvite);
+        doc.off('update', onDocUpdate);
+        doc.destroy();
+        ydocRef.current = null;
+      };
+    };
+
+    loadYjs()
+      .then((Y) => {
+        if (!stopped) teardown = startCollab(Y);
+      })
+      .catch((err) => {
+        console.error('[Collab] Failed to load the live editor:', err);
+        if (!stopped) setCollabError('Could not load the live editor');
       });
-    };
-
-    const onCursorMove = ({ userId, username, line, column }: {
-      userId: string; username: string; line: number; column: number;
-    }) => {
-      if (userId === currentUser?.id) return;
-      setRemoteCursors((prev) => {
-        const existing = prev.find((c) => c.userId === userId);
-        const color = existing?.color ?? CURSOR_COLORS[prev.length % CURSOR_COLORS.length];
-        return [
-          ...prev.filter((c) => c.userId !== userId),
-          { userId, username, line, column, color },
-        ];
-      });
-    };
-
-    const onJoin = ({ userId, username }: { userId: string; username: string }) => {
-      setParticipants((prev) => [...new Set([...prev, username])]);
-    };
-
-    const onLeave = ({ userId, username }: { userId: string; username: string }) => {
-      setParticipants((prev) => prev.filter((p) => p !== username));
-      setRemoteCursors((prev) => prev.filter((c) => c.userId !== userId));
-    };
-
-    const onInvite = ({ sessionId, fileId: fId, fileName: fName, fromDisplayName }: {
-      sessionId: string; fileId: string; fileName: string; fromDisplayName: string;
-    }) => {
-      // Auto-join if we receive an invite while editor is open
-      setSession({ sessionId, fileId: fId, fileName: fName });
-      setFileId(fId);
-      setFileName(fName);
-    };
-
-    socket.on('collab:content_change', onContentChange);
-    socket.on('collab:cursor_move', onCursorMove);
-    socket.on('collab:join', onJoin);
-    socket.on('collab:leave', onLeave);
-    socket.on('collab:invite', onInvite);
 
     return () => {
-      socket.emit('collab:leave', { sessionId: session.sessionId });
-      socket.off('collab:content_change', onContentChange);
-      socket.off('collab:cursor_move', onCursorMove);
-      socket.off('collab:join', onJoin);
-      socket.off('collab:leave', onLeave);
-      socket.off('collab:invite', onInvite);
+      stopped = true;
+      teardown?.();
+      setCollabReady(false);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [socket, session, currentUser?.id]);
 
   // ─── Handlers ───────────────────────────────────────────────────────────────
 
   const handleChange = (value: string) => {
-    if (isRemoteUpdateRef.current) {
-      isRemoteUpdateRef.current = false;
-      return;
+    if (session) {
+      const doc = ydocRef.current;
+      if (!doc || !collabReady) return; // read-only until the first sync
+      const ytext = doc.getText('content');
+      const change = computeTextChange(ytext.toString(), value);
+      if (change) {
+        doc.transact(() => {
+          if (change.deleteCount > 0) ytext.delete(change.index, change.deleteCount);
+          if (change.insert) ytext.insert(change.index, change.insert);
+        }, LOCAL_ORIGIN);
+      }
     }
 
     setContent(value);
     setIsDirty(true);
     onStateChange({ ...appState, content: value, fileId, fileName });
 
-    // Broadcast to collab peers
-    if (socket && session) {
-      const cursorPos = textareaRef.current?.selectionStart ?? 0;
-      socket.emit('collab:content_change', {
-        sessionId: session.sessionId,
-        content: value,
-        cursorPos,
-      });
-    }
-
     // Auto-save
-    if (fileId) {
-      if (debounceRef.current) clearTimeout(debounceRef.current);
-      debounceRef.current = setTimeout(() => save(value), 2000);
-    }
+    if (fileId) scheduleAutosave(value);
   };
 
   const handleCursorMove = () => {
@@ -186,8 +293,14 @@ export default function CollabEditor({ instanceId, appState, onStateChange, onCl
     });
   };
 
+  // Becomes false once the server refuses a save (e.g. an invitee editing
+  // someone else's file: the owner's editor saves the shared changes).
+  const canSaveRef = useRef(true);
+  const isLiveSessionRef = useRef(false);
+  isLiveSessionRef.current = !!session;
+
   const save = useCallback(async (contentToSave: string) => {
-    if (!fileId) return;
+    if (!fileId || !canSaveRef.current) return;
     setIsSaving(true);
     try {
       const res = await fetch(`/api/fs/${fileId}`, {
@@ -200,12 +313,26 @@ export default function CollabEditor({ instanceId, appState, onStateChange, onCl
         setIsDirty(false);
         setSaveMsg('Saved');
         setTimeout(() => setSaveMsg(''), 2000);
+      } else if (res.status === 403) {
+        canSaveRef.current = false;
+        setIsDirty(false);
+        setSaveMsg(isLiveSessionRef.current ? 'Changes are saved by the file owner' : 'Read-only: no permission to save');
+      } else {
+        setSaveMsg('Save failed');
       }
     } catch {
       setSaveMsg('Save failed');
     } finally {
       setIsSaving(false);
     }
+  }, [fileId]);
+
+  useEffect(() => {
+    saveRef.current = save;
+  }, [save]);
+
+  useEffect(() => {
+    canSaveRef.current = true;
   }, [fileId]);
 
   const handleSaveAs = async () => {
@@ -351,6 +478,7 @@ export default function CollabEditor({ instanceId, appState, onStateChange, onCl
             onKeyDown={handleKeyDown}
             onClick={handleCursorMove}
             onKeyUp={handleCursorMove}
+            readOnly={!!session && !collabReady}
             className="w-full h-full resize-none outline-none p-3 font-mono text-sm leading-6"
             style={{ background: '#1a1a2e', color: '#e2e8f0', caretColor: '#8b5cf6', tabSize: 2 }}
             spellCheck={false}
@@ -380,8 +508,11 @@ export default function CollabEditor({ instanceId, appState, onStateChange, onCl
         {session && (
           <span className="flex items-center gap-1 text-violet-400">
             <Users size={10} />
-            Collaborative ({remoteCursors.length + 1} editing)
+            {collabReady ? `Collaborative (${remoteCursors.length + 1} editing)` : 'Connecting…'}
           </span>
+        )}
+        {!session && collabError && (
+          <span className="text-amber-400">Live session ended: {collabError}</span>
         )}
         {fileId && <span className="text-emerald-400">●</span>}
       </div>

@@ -118,6 +118,8 @@
 - `GET/DELETE /api/admin/audit` — Admin-only audit log access
 - Dependencies kept free of known vulnerabilities (`npm audit`: 0); patched transitive versions pinned with `overrides`
 - Deploys apply versioned migrations (`prisma migrate deploy`) instead of `db push`; `GET /api/health` reports database and Redis status
+- CI on GitHub Actions: typecheck, unit tests, migrations checked against `schema.prisma` on a fresh Postgres, production build
+- Prisma config moved to `prisma.config.ts` (`package.json#prisma` is deprecated and removed in Prisma 7)
 
 ---
 
@@ -129,8 +131,6 @@
 - [ ] E2E tests (Playwright)
 - [ ] Unit tests for VFS logic and auth (security guards and collab merge logic are covered: `npm test`)
 - [ ] Docker production image
-- [ ] CI pipeline (typecheck, tests and build on every push; Render already deploys `main`)
-- [ ] Move Prisma config from `package.json#prisma` to `prisma.config.ts` (deprecated, removed in Prisma 7)
 
 ---
 

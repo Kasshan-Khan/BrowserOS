@@ -1,4 +1,5 @@
 import { redis, RedisKeys, TTL } from '@/lib/redis';
+import { rateLimitSubject } from '@/lib/client-ip';
 
 const MAX_REQUESTS = parseInt(process.env.RATE_LIMIT_AUTH_MAX ?? '10');
 const WINDOW_SECONDS = TTL.RATE_LIMIT;
@@ -12,7 +13,7 @@ export interface RateLimitResult {
 // ─── Sliding window rate limiter ──────────────────────────────────────────────
 
 export async function checkRateLimit(ip: string): Promise<RateLimitResult> {
-  const key = RedisKeys.rateLimitAuth(ip);
+  const key = RedisKeys.rateLimitAuth(rateLimitSubject(ip));
   const now = Date.now();
   const windowStart = now - WINDOW_SECONDS * 1000;
 

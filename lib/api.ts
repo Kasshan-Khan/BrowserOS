@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { CLIENT_IP_HEADER } from '@/lib/client-ip';
 import { ZodError } from 'zod';
 import { PermissionError } from '@/lib/rbac';
 import { VfsError } from '@/lib/vfs/errors';
@@ -82,10 +83,8 @@ export function handleApiError(error: unknown): NextResponse {
 
 // ─── Get IP from request ──────────────────────────────────────────────────────
 
+// Set by server.ts from the connection; X-Forwarded-For can be forged and is
+// never read (see lib/client-ip.ts).
 export function getClientIp(request: Request): string {
-  return (
-    request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() ??
-    request.headers.get('x-real-ip') ??
-    '127.0.0.1'
-  );
+  return request.headers.get(CLIENT_IP_HEADER) || 'unknown';
 }

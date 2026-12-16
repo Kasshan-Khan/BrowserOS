@@ -111,6 +111,8 @@ export async function isUserOnline(userId: string): Promise<boolean> {
 // ─── Authorization helpers ────────────────────────────────────────────────────
 
 const CONTACT_CACHE_MS = 60_000;
+// How often a connected socket checks that its session is still valid
+const SESSION_CHECK_INTERVAL_MS = 5 * 60_000;
 const contactCache = new Map<string, { allowed: boolean; expires: number }>();
 
 /** True when two users are friends or share a group chat (cached briefly). */
@@ -211,6 +213,7 @@ export function initSocketIO(httpServer: HTTPServer): SocketIOServer {
       socket.data.userId = session.userId;
       socket.data.username = session.username;
       socket.data.sessionId = session.sessionId;
+      socket.data.sessionToken = sessionToken;
 
       next();
     } catch (err) {
@@ -365,7 +368,18 @@ export function initSocketIO(httpServer: HTTPServer): SocketIOServer {
       }
     });
 
+    // A socket can stay connected for hours: drop it once its session ends
+    // (logged out elsewhere, expired, or the user was deactivated).
+    const sessionCheck = setInterval(safely('sessionCheck', async () => {
+      const { isSessionTokenValid } = await import('@/lib/auth/session-store');
+      if (!(await isSessionTokenValid(socket.data.sessionToken as string))) {
+        console.log(`[Socket.IO] Session ended, disconnecting: ${userId} (${socket.id})`);
+        socket.disconnect(true);
+      }
+    }), SESSION_CHECK_INTERVAL_MS);
+
     socket.on('disconnect', safely('disconnect', async (reason: string) => {
+      clearInterval(sessionCheck);
       console.log(`[Socket.IO] Client disconnected: ${userId} — ${reason}`);
 
       // Check if user has other active connections before marking offline

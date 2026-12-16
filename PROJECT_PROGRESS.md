@@ -52,6 +52,7 @@
 - Double-click titlebar to maximize/restore
 - Window state persistence (server-synced, 2s debounce)
 - Multiple instances support
+- Opening a file focuses its existing window; the same file in a collab session gets its own window
 
 ### Phase 5 — Virtual File System ✅
 - `POST /api/fs` — Create file/directory
@@ -67,6 +68,8 @@
 - Soft delete with `deletedAt` timestamp
 - Home directory bootstrap on signup
 - Audit logging on all FS operations
+- Delete, rename and move find a folder's contents through `parentId`, never by path (paths repeat across users); name clashes and moving a folder into itself are refused with clear messages (409/400)
+- `npm run repair:vfs` — one-time repair of the damage done by the earlier path-based code (preview by default, `-- --apply` to change)
 
 ### Phase 6 — Applications ✅
 - **File Explorer** — Grid/list view, breadcrumb navigation, create/rename/delete, context menu
@@ -118,7 +121,7 @@
 - `GET/DELETE /api/admin/audit` — Admin-only audit log access
 - Dependencies kept free of known vulnerabilities (`npm audit`: 0); patched transitive versions pinned with `overrides`
 - Deploys apply versioned migrations (`prisma migrate deploy`) instead of `db push`; `GET /api/health` reports database and Redis status
-- CI on GitHub Actions: typecheck, unit tests, migrations checked against `schema.prisma` on a fresh Postgres, production build
+- CI on GitHub Actions: typecheck, unit tests, migrations checked against `schema.prisma` on a fresh Postgres, production build, end-to-end suite against the built app
 - Prisma config moved to `prisma.config.ts` (`package.json#prisma` is deprecated and removed in Prisma 7)
 
 ---
@@ -128,8 +131,9 @@
 - [ ] Email service integration (for password reset emails)
 - [ ] File upload support (binary files, images)
 - [ ] Drag-and-drop between File Explorer and desktop
-- [ ] E2E tests (Playwright)
-- [ ] Unit tests for VFS logic and auth (security guards and collab merge logic are covered: `npm test`)
+- [x] End-to-end tests: `npm run test:e2e` (HTTP and Socket.IO, 78 checks, runs in CI)
+- [ ] Browser UI tests (Playwright)
+- [ ] Unit tests for VFS logic and auth (security guards, collab merge logic, window store and VFS repair are covered: `npm test`)
 - [ ] Docker production image
 
 ---
@@ -140,6 +144,7 @@
 - argon2 native bindings require `npm install --ignore-scripts=false` in a clean environment
 - Free Supabase projects pause after a week without activity and deploys then fail with `P1001`; keep an uptime monitor on `/api/health`
 - Render has no IPv6: `DATABASE_URL` must use the Supabase Session pooler, not the direct `db.<ref>.supabase.co` host
+- Production data needs `npm run repair:vfs -- --apply` once, to restore files and paths changed by the old path-based file-system code (see README)
 
 ---
 
@@ -180,6 +185,10 @@
 ### ADR-009: Versioned migrations on deploy
 **Decision:** Render runs `prisma migrate deploy` with the SQL files in `prisma/migrations`, not `prisma db push`.
 **Rationale:** `db push` changes the production schema directly from `schema.prisma`, with no reviewed SQL and no history, and can drop data. Migrations are reviewed and committed, and are applied in order exactly once.
+
+### ADR-010: Folder contents by parentId, not path
+**Decision:** Delete, rename and move walk the tree through `parentId`; the stored `path` is only a denormalized copy for display and search, rewritten from the tree.
+**Rationale:** Every user has the same folder paths (`/home/Documents`, …), so matching contents by path prefix reached other users' files. `parentId` is per node and cannot collide.
 
 ---
 

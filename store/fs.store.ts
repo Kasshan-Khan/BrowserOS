@@ -12,6 +12,7 @@ export interface FsNodeClient {
   parentId: string | null;
   path: string;
   mimeType: string | null;
+  storageKey?: string | null; // set for uploaded (non-text) files
   size: number;
   createdAt: string;
   updatedAt: string;

@@ -17,6 +17,7 @@ const Messenger = lazy(() => import('@/components/apps/messenger/Messenger'));
 const CollabEditor = lazy(() => import('@/components/apps/collab-editor/CollabEditor'));
 const VideoCall = lazy(() => import('@/components/apps/video-call/VideoCall'));
 const AirDrop = lazy(() => import('@/components/apps/airdrop/AirDrop'));
+const FileViewer = lazy(() => import('@/components/apps/file-viewer/FileViewer'));
 
 export function registerBuiltinApps(): void {
   appRegistry.register({
@@ -152,5 +153,17 @@ export function registerBuiltinApps(): void {
     allowMultiple: false,
     component: AirDrop,
     categories: ['social', 'files', 'transfer', 'share'],
+  });
+
+  appRegistry.register({
+    id: 'file-viewer',
+    name: 'File Viewer',
+    icon: '🖼️',
+    description: 'Shows uploaded images, PDFs, audio and video',
+    defaultSize: { width: 800, height: 600 },
+    minSize: { width: 320, height: 240 },
+    allowMultiple: true,
+    component: FileViewer,
+    hidden: true,
   });
 }

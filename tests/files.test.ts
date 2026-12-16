@@ -1,0 +1,42 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { isTextFile, decodeText, isInlineSafe, viewerKind, contentDisposition } from '../lib/files';
+
+test('text files are recognised by type or extension', () => {
+  assert.equal(isTextFile('notes.txt', 'text/plain'), true);
+  assert.equal(isTextFile('data.json', 'application/json'), true);
+  assert.equal(isTextFile('main.ts', 'application/octet-stream'), true); // browsers often send no type
+  assert.equal(isTextFile('photo.png', 'image/png'), false);
+  assert.equal(isTextFile('archive.zip', 'application/zip'), false);
+});
+
+test('only valid UTF-8 without NUL bytes is kept as text', () => {
+  assert.equal(decodeText(new TextEncoder().encode('héllo ✓')), 'héllo ✓');
+  assert.equal(decodeText(new Uint8Array([0x68, 0x00, 0x69])), null);
+  assert.equal(decodeText(new Uint8Array([0xff, 0xfe, 0xfd])), null);
+});
+
+test('only types that cannot run scripts are shown inline', () => {
+  for (const ok of ['image/png', 'image/jpeg', 'application/pdf', 'video/mp4', 'audio/mpeg', 'text/plain']) {
+    assert.equal(isInlineSafe(ok), true, ok);
+  }
+  for (const bad of ['text/html', 'image/svg+xml', 'application/xml', 'text/xml', 'application/javascript', 'application/octet-stream', '', null]) {
+    assert.equal(isInlineSafe(bad), false, String(bad));
+  }
+});
+
+test('viewer kind follows the safe type', () => {
+  assert.equal(viewerKind('image/webp'), 'image');
+  assert.equal(viewerKind('application/pdf'), 'pdf');
+  assert.equal(viewerKind('audio/ogg'), 'audio');
+  assert.equal(viewerKind('video/webm'), 'video');
+  assert.equal(viewerKind('image/svg+xml'), 'other');
+});
+
+test('content disposition survives any file name', () => {
+  assert.equal(contentDisposition('inline', 'a.png'), `inline; filename="a.png"; filename*=UTF-8''a.png`);
+  const tricky = contentDisposition('attachment', 'é"\\\r\n.txt');
+  assert.ok(!/[\r\n]/.test(tricky));
+  assert.ok(tricky.startsWith('attachment; filename="'));
+  assert.ok(tricky.includes(`filename*=UTF-8''${encodeURIComponent('é"\\\r\n.txt')}`));
+});

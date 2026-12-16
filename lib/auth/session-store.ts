@@ -5,8 +5,12 @@ import type { SessionPayload } from '@/types/auth';
 
 // Push the DB expiry forward at most once per hour per session.
 const DB_TOUCH_INTERVAL_SECONDS = 3600;
+// Re-check a cached session against the database at most this often, so a
+// deactivated user or a deleted session stops working within this time.
+export const SESSION_RECHECK_SECONDS = 300;
 
 const touchKey = (token: string) => `session_touch:${token}`;
+const checkKey = (token: string) => `session_check:${token}`;
 
 /**
  * Resolve a session token to its payload, without touching cookies, so it can
@@ -22,6 +26,7 @@ export async function resolveSessionToken(token: string): Promise<SessionPayload
   const cached = await redis.get(RedisKeys.session(token));
   if (cached) {
     const payload = JSON.parse(cached) as SessionPayload;
+    if (!(await isStillValidInDb(token, payload))) return null;
     await redis.expire(RedisKeys.session(token), TTL.SESSION);
     await touchDbSession(token, payload);
     return payload;
@@ -51,6 +56,50 @@ export async function resolveSessionToken(token: string): Promise<SessionPayload
   await touchDbSession(token, payload);
 
   return payload;
+}
+
+/**
+ * Whether the token still names a live session, without extending it.
+ * Used to drop long-lived socket connections whose session has ended.
+ */
+export async function isSessionTokenValid(token: string): Promise<boolean> {
+  if (!token) return false;
+  const cached = await redis.get(RedisKeys.session(token));
+  if (!cached) return false;
+  return isStillValidInDb(token, JSON.parse(cached) as SessionPayload);
+}
+
+/**
+ * The Redis copy of a session is trusted for SESSION_RECHECK_SECONDS; after
+ * that the database is asked whether the session still exists and the user
+ * is still active. If not, the cached session is removed.
+ */
+async function isStillValidInDb(token: string, payload: SessionPayload): Promise<boolean> {
+  const due = await redis.set(checkKey(token), '1', 'EX', SESSION_RECHECK_SECONDS, 'NX');
+  if (due !== 'OK') return true;
+
+  let valid: boolean;
+  try {
+    const row = await prisma.session.findUnique({
+      where: { token },
+      select: { user: { select: { isActive: true } } },
+    });
+    valid = !!row && row.user.isActive;
+  } catch (err) {
+    // Database unreachable: keep the user signed in and check again next time
+    console.error('[Session] Could not re-check session:', err);
+    await redis.del(checkKey(token));
+    return true;
+  }
+
+  if (!valid) {
+    await redis
+      .multi()
+      .del(RedisKeys.session(token), touchKey(token))
+      .srem(RedisKeys.sessionsByUser(payload.userId), token)
+      .exec();
+  }
+  return valid;
 }
 
 async function touchDbSession(token: string, payload: SessionPayload): Promise<void> {

@@ -63,9 +63,9 @@ export async function createNode({
     path = joinPath(parent.path, name);
   }
 
-  // Check for duplicate name in same directory
+  // Check for duplicate name in same directory (top level: per user)
   const existing = await prisma.fsNode.findFirst({
-    where: { parentId: parentId ?? null, name, isDeleted: false, ownerId },
+    where: { parentId: parentId ?? null, name, isDeleted: false, ...(parentId ? {} : { ownerId }) },
   });
   if (existing) throw new VfsError(`A file named "${name}" already exists here`, 409);
 
@@ -172,7 +172,7 @@ export async function renameNode(
   if (!node || node.isDeleted) throw new VfsError('Node not found', 404);
   if (newName === node.name) return node;
 
-  await assertNameFree(node.parentId, newName, node.id);
+  await assertNameFree(node.parentId, newName, node.id, node.ownerId);
 
   const newPath = joinPath(dirname(node.path), newName);
   const updated = await prisma.fsNode.update({
@@ -208,7 +208,7 @@ export async function moveNode(
     newParentPath = parent.path;
   }
 
-  await assertNameFree(newParentId, node.name, node.id);
+  await assertNameFree(newParentId, node.name, node.id, node.ownerId);
 
   const newPath = joinPath(newParentPath, node.name);
   const updated = await prisma.fsNode.update({
@@ -331,9 +331,13 @@ async function rewriteDescendantPaths(rootId: string, rootPath: string): Promise
 }
 
 /** Refuse a name that another item in the same folder already has. */
-async function assertNameFree(parentId: string | null, name: string, exceptId: string): Promise<void> {
+/**
+ * Names are unique among a folder's items, whoever owns them. Top-level items
+ * have no parent folder: there, only the owner's own items count.
+ */
+async function assertNameFree(parentId: string | null, name: string, exceptId: string, ownerId: string): Promise<void> {
   const clash = await prisma.fsNode.findFirst({
-    where: { parentId, name, isDeleted: false, id: { not: exceptId } },
+    where: { parentId, name, isDeleted: false, id: { not: exceptId }, ...(parentId ? {} : { ownerId }) },
     select: { id: true },
   });
   if (clash) throw new VfsError(`An item named "${name}" already exists there`, 409);

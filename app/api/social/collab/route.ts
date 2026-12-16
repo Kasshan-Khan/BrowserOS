@@ -4,6 +4,7 @@ import { getSession } from '@/lib/auth/session';
 import { emitToUser, Events } from '@/lib/socket/server';
 import { redis } from '@/lib/redis';
 import { z } from 'zod';
+import { seedCollabDocument, getCollabText, deleteCollabDocument } from '@/lib/collab/store';
 
 const createSessionSchema = z.object({
   fileId: z.string().min(1),
@@ -98,6 +99,9 @@ export async function POST(request: NextRequest) {
     });
     await redis.expire(metaKey, COLLAB_TTL);
 
+    // Store the starting document for conflict-free collaborative editing
+    await seedCollabDocument(sessionId, file.content ?? '');
+
     // Notify the invitee
     emitToUser(inviteeId, Events.COLLAB_INVITE, {
       sessionId,
@@ -140,14 +144,15 @@ export async function DELETE(request: NextRequest) {
     }
 
     // Save final content back to the file
-    if (meta.fileId && meta.content) {
+    if (meta.fileId) {
+      const finalContent = await getCollabText(sessionId, meta.content ?? '');
       await prisma.fsNode.update({
         where: { id: meta.fileId },
-        data: { content: meta.content },
+        data: { content: finalContent },
       });
     }
 
-    await redis.del(metaKey);
+    await deleteCollabDocument(sessionId);
 
     return NextResponse.json({ success: true });
   } catch {

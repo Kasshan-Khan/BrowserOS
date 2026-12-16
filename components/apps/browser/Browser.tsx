@@ -19,9 +19,12 @@ export default function Browser({ instanceId, appState, onStateChange }: AppWind
   // Listen for navigation messages from the proxy iframe
   useEffect(() => {
     const handleMessage = (e: MessageEvent) => {
-      if (e.data?.type === 'BROWSER_NAVIGATE' && e.data.url) {
-        // Only update input bar if the iframe actually navigated
-        const newUrl = e.data.url;
+      // Only accept messages from this window's own iframe
+      if (!iframeRef.current || e.source !== iframeRef.current.contentWindow) return;
+      if (e.data?.type === 'BROWSER_NAVIGATE' && typeof e.data.url === 'string') {
+        const newUrl: string = e.data.url;
+        if (!/^https?:\/\//i.test(newUrl)) return;
+        setIsLoading(true);
         const newHistory = history.slice(0, historyIndex + 1);
         newHistory.push(newUrl);
         setHistory(newHistory);

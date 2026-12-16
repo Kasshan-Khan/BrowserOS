@@ -6,6 +6,7 @@ import { randomBytes } from 'crypto';
 import type { User } from '@prisma/client';
 import type { SessionPayload } from '@/types/auth';
 import { SESSION_COOKIE } from '@/lib/auth/constants';
+import { resolveSessionToken } from '@/lib/auth/session-store';
 
 export { type SessionPayload } from '@/types/auth';
 export { SESSION_COOKIE } from '@/lib/auth/constants';
@@ -63,42 +64,15 @@ export async function getSession(): Promise<SessionPayload | null> {
 
   if (!token) return null;
 
-  // Fast path: Redis cache
-  const cached = await redis.get(RedisKeys.session(token));
-  if (cached) {
-    // Extend TTL on activity (sliding window)
-    await redis.expire(RedisKeys.session(token), TTL.SESSION);
-    return JSON.parse(cached) as SessionPayload;
-  }
+  // Redis fast path, DB fallback, sliding expiry (see session-store.ts)
+  return resolveSessionToken(token);
+}
 
-  // Slow path: DB lookup (e.g., after Redis flush)
-  const session = await prisma.session.findUnique({
-    where: { token },
-    include: { user: true },
-  });
+// ─── Get the raw session token from the request cookie ───────────────────────
 
-  if (!session || session.expiresAt < new Date() || !session.user.isActive) {
-    return null;
-  }
-
-  // Re-hydrate Redis cache
-  const payload: SessionPayload = {
-    userId: session.user.id,
-    sessionId: session.id,
-    email: session.user.email,
-    username: session.user.username,
-    displayName: session.user.displayName,
-    role: session.user.role,
-    avatarUrl: session.user.avatarUrl,
-  };
-
-  await redis.setex(
-    RedisKeys.session(token),
-    TTL.SESSION,
-    JSON.stringify(payload)
-  );
-
-  return payload;
+export async function getSessionToken(): Promise<string | null> {
+  const cookieStore = await cookies();
+  return cookieStore.get(SESSION_COOKIE)?.value ?? null;
 }
 
 // ─── Set session cookie ───────────────────────────────────────────────────────

@@ -4,6 +4,16 @@ import { createAdapter } from '@socket.io/redis-adapter';
 import { redisPub, redisSub, redis } from '@/lib/redis';
 import { SESSION_COOKIE } from '@/lib/auth/constants';
 import { parse as parseCookie } from 'cookie';
+import { isSameOriginRequest } from '@/lib/security/origin';
+import {
+  appendCollabUpdate,
+  canAccessCollab,
+  getCollabMeta,
+  isValidCollabSessionId,
+  isValidUpdate,
+  loadCollabState,
+  MAX_UPDATE_BYTES,
+} from '@/lib/collab/store';
 
 // ─── Global singleton ─────────────────────────────────────────────────────────
 
@@ -59,7 +69,7 @@ export const Events = {
   COLLAB_INVITE: 'collab:invite',
   COLLAB_JOIN: 'collab:join',
   COLLAB_LEAVE: 'collab:leave',
-  COLLAB_CONTENT_CHANGE: 'collab:content_change',
+  COLLAB_UPDATE: 'collab:update',
   COLLAB_CURSOR_MOVE: 'collab:cursor_move',
 
   // WebRTC signaling
@@ -98,6 +108,52 @@ export async function isUserOnline(userId: string): Promise<boolean> {
   return (await redis.sismember(ONLINE_USERS_KEY, userId)) === 1;
 }
 
+// ─── Authorization helpers ────────────────────────────────────────────────────
+
+const CONTACT_CACHE_MS = 60_000;
+const contactCache = new Map<string, { allowed: boolean; expires: number }>();
+
+/** True when two users are friends or share a group chat (cached briefly). */
+async function canContact(userId: string, otherUserId: string): Promise<boolean> {
+  const key = userId < otherUserId ? `${userId}:${otherUserId}` : `${otherUserId}:${userId}`;
+  const cached = contactCache.get(key);
+  if (cached && cached.expires > Date.now()) return cached.allowed;
+
+  const { prisma } = await import('@/lib/db');
+  const friendship = await prisma.friendship.findFirst({
+    where: {
+      status: 'ACCEPTED',
+      OR: [
+        { userId, friendId: otherUserId },
+        { userId: otherUserId, friendId: userId },
+      ],
+    },
+    select: { id: true },
+  });
+  const allowed =
+    !!friendship ||
+    !!(await prisma.groupMember.findFirst({
+      where: { userId, group: { members: { some: { userId: otherUserId } } } },
+      select: { id: true },
+    }));
+
+  if (contactCache.size > 10_000) contactCache.clear();
+  contactCache.set(key, { allowed, expires: Date.now() + CONTACT_CACHE_MS });
+  return allowed;
+}
+
+async function isGroupMember(userId: string, groupId: string): Promise<boolean> {
+  const { prisma } = await import('@/lib/db');
+  const group = await prisma.groupChat.findFirst({
+    where: {
+      id: groupId,
+      OR: [{ ownerId: userId }, { members: { some: { userId } } }],
+    },
+    select: { id: true },
+  });
+  return !!group;
+}
+
 // ─── Initialize Socket.IO server ──────────────────────────────────────────────
 
 export function initSocketIO(httpServer: HTTPServer): SocketIOServer {
@@ -125,6 +181,17 @@ export function initSocketIO(httpServer: HTTPServer): SocketIOServer {
 
   io.use(async (socket, next) => {
     try {
+      // Block cross-site WebSocket hijacking: the page must be our own origin
+      const handshakeHeaders = new Headers();
+      for (const [key, value] of Object.entries(socket.handshake.headers)) {
+        if (typeof value === 'string') handshakeHeaders.set(key, value);
+        else if (Array.isArray(value)) handshakeHeaders.set(key, value.join(', '));
+      }
+      const handshakeUrl = `http://${socket.handshake.headers.host ?? 'localhost'}/`;
+      if (!isSameOriginRequest(handshakeHeaders, handshakeUrl)) {
+        return next(new Error('Origin not allowed'));
+      }
+
       const cookieHeader = socket.handshake.headers.cookie ?? '';
       const cookies = parseCookie(cookieHeader);
       const sessionToken = cookies[SESSION_COOKIE];
@@ -133,20 +200,21 @@ export function initSocketIO(httpServer: HTTPServer): SocketIOServer {
         return next(new Error('Authentication required'));
       }
 
-      const { redis: redisClient, RedisKeys } = await import('@/lib/redis');
-      const cached = await redisClient.get(RedisKeys.session(sessionToken));
+      // Same lookup as HTTP requests: Redis first, database fallback
+      const { resolveSessionToken } = await import('@/lib/auth/session-store');
+      const session = await resolveSessionToken(sessionToken);
 
-      if (!cached) {
+      if (!session) {
         return next(new Error('Invalid or expired session'));
       }
 
-      const session = JSON.parse(cached);
       socket.data.userId = session.userId;
       socket.data.username = session.username;
       socket.data.sessionId = session.sessionId;
 
       next();
     } catch (err) {
+      console.error('[Socket.IO] Authentication error:', err);
       next(new Error('Authentication failed'));
     }
   });
@@ -154,132 +222,150 @@ export function initSocketIO(httpServer: HTTPServer): SocketIOServer {
   // ─── Connection handler ────────────────────────────────────────────────────
 
   io.on('connection', async (socket) => {
-    const { userId, username } = socket.data;
+    const { userId, username } = socket.data as { userId: string; username: string };
 
     console.log(`[Socket.IO] Client connected: ${userId} (${socket.id})`);
 
-    // Join personal rooms
-    await socket.join(Rooms.userDesktop(userId));
-    await socket.join(Rooms.userFs(userId));
-    await socket.join(Rooms.userNotifications(userId));
+    // Async handlers must never throw: an unhandled rejection would crash
+    // the whole server process.
+    const safely = <A extends unknown[]>(name: string, handler: (...args: A) => Promise<void> | void) =>
+      (...args: A) => {
+        Promise.resolve()
+          .then(() => handler(...args))
+          .catch((err) => console.error(`[Socket.IO] Handler "${name}" failed for ${userId}:`, err));
+      };
 
-    // Mark user online
-    await setUserOnline(userId);
-
-    // Broadcast online status to friends
-    broadcastPresence(io, userId, 'online');
+    // All event handlers below are registered synchronously, before the first
+    // await, so events a client sends right after connecting are never lost.
 
     // ─── Presence events ─────────────────────────────────────────────────────
 
-    socket.on('presence:set_status', async (data: { status?: string; statusText?: string }) => {
-      // Client can update status directly via socket too
+    socket.on('presence:set_status', safely('presence:set_status', (data: { status?: unknown; statusText?: unknown }) => {
+      // Echo to the user's own other devices only
       emitToUser(userId, Events.PRESENCE_STATUS_CHANGED, {
+        status: typeof data?.status === 'string' ? data.status : undefined,
+        statusText: typeof data?.statusText === 'string' ? data.statusText.slice(0, 200) : undefined,
         userId,
-        ...data,
       });
-    });
+    }));
 
-    socket.on('presence:activity', async (data: { currentApp: string | null }) => {
-      // Broadcast what app the user is currently using
-      broadcastPresence(io, userId, 'activity', data);
-    });
+    socket.on('presence:activity', safely('presence:activity', (data: { currentApp?: unknown }) => {
+      // Broadcast what app the user is currently using. Only the known field
+      // is forwarded, so a client cannot spoof another user's id.
+      const currentApp = typeof data?.currentApp === 'string' ? data.currentApp.slice(0, 100) : null;
+      return broadcastPresence(io, userId, 'activity', { currentApp });
+    }));
 
     // ─── Collaborative editing events ────────────────────────────────────────
 
-    socket.on('collab:join', async ({ sessionId }: { sessionId: string }) => {
+    const inCollabRoom = (sessionId: unknown): sessionId is string =>
+      isValidCollabSessionId(sessionId) && socket.rooms.has(Rooms.collabSession(sessionId));
+
+    socket.on('collab:join', safely('collab:join', async (
+      payload: { sessionId?: unknown },
+      ack?: (response: { ok: true; state: Uint8Array } | { ok: false; error: string }) => void
+    ) => {
+      const respond = typeof ack === 'function' ? ack : () => {};
+      const sessionId = payload?.sessionId;
+      if (!isValidCollabSessionId(sessionId)) return respond({ ok: false, error: 'Invalid session' });
+
+      const meta = await getCollabMeta(sessionId);
+      if (!meta || !canAccessCollab(meta, userId)) {
+        return respond({ ok: false, error: 'Session not found or access denied' });
+      }
+
+      // Join before loading: any update persisted after the load is then
+      // guaranteed to reach this socket through the room broadcast.
       await socket.join(Rooms.collabSession(sessionId));
-      socket.to(Rooms.collabSession(sessionId)).emit(Events.COLLAB_JOIN, {
-        userId,
-        username,
-      });
-    });
+      try {
+        const state = await loadCollabState(sessionId, meta.content);
+        socket.to(Rooms.collabSession(sessionId)).emit(Events.COLLAB_JOIN, { userId, username });
+        respond({ ok: true, state });
+      } catch (err) {
+        await socket.leave(Rooms.collabSession(sessionId));
+        respond({ ok: false, error: 'Could not load document' });
+        throw err;
+      }
+    }));
 
-    socket.on('collab:leave', async ({ sessionId }: { sessionId: string }) => {
-      socket.to(Rooms.collabSession(sessionId)).emit(Events.COLLAB_LEAVE, {
-        userId,
-        username,
-      });
+    socket.on('collab:leave', safely('collab:leave', async ({ sessionId }: { sessionId?: unknown } = {}) => {
+      if (!inCollabRoom(sessionId)) return;
+      socket.to(Rooms.collabSession(sessionId)).emit(Events.COLLAB_LEAVE, { userId, username });
       await socket.leave(Rooms.collabSession(sessionId));
-    });
+    }));
 
-    socket.on('collab:content_change', ({ sessionId, content, cursorPos }: { sessionId: string; content: string; cursorPos: number }) => {
-      socket.to(Rooms.collabSession(sessionId)).emit(Events.COLLAB_CONTENT_CHANGE, {
-        userId,
-        username,
-        content,
-        cursorPos,
-      });
-    });
+    socket.on('collab:update', safely('collab:update', async ({ sessionId, update }: { sessionId?: unknown; update?: unknown } = {}) => {
+      if (!inCollabRoom(sessionId)) return;
+      if (!(update instanceof Uint8Array) || update.byteLength === 0 || update.byteLength > MAX_UPDATE_BYTES) return;
+      const bytes = new Uint8Array(update);
+      if (!isValidUpdate(bytes)) return;
 
-    socket.on('collab:cursor_move', ({ sessionId, line, column }: { sessionId: string; line: number; column: number }) => {
+      // Persist first, then broadcast (see collab:join)
+      await appendCollabUpdate(sessionId, bytes);
+      socket.to(Rooms.collabSession(sessionId)).emit(Events.COLLAB_UPDATE, { userId, update: bytes });
+    }));
+
+    socket.on('collab:cursor_move', safely('collab:cursor_move', ({ sessionId, line, column }: { sessionId?: unknown; line?: unknown; column?: unknown } = {}) => {
+      if (!inCollabRoom(sessionId)) return;
+      if (typeof line !== 'number' || typeof column !== 'number') return;
       socket.to(Rooms.collabSession(sessionId)).emit(Events.COLLAB_CURSOR_MOVE, {
         userId,
         username,
         line,
         column,
       });
-    });
+    }));
 
     // ─── WebRTC signaling relay ──────────────────────────────────────────────
+    // Signals are only relayed between friends or members of a shared group.
 
-    socket.on('call:offer', ({ targetUserId, offer }: { targetUserId: string; offer: RTCSessionDescriptionInit }) => {
-      io.to(Rooms.userNotifications(targetUserId)).emit(Events.CALL_OFFER, {
-        fromUserId: userId,
-        fromUsername: username,
-        offer,
-      });
-    });
+    const relayCallEvent = (
+      clientEvent: string,
+      serverEvent: string,
+      build: (payload: Record<string, unknown>) => Record<string, unknown>
+    ) => {
+      socket.on(clientEvent, safely(clientEvent, async (payload: Record<string, unknown> = {}) => {
+        const targetUserId = payload?.targetUserId;
+        if (typeof targetUserId !== 'string' || !targetUserId || targetUserId === userId) return;
+        if (!(await canContact(userId, targetUserId))) return;
+        io.to(Rooms.userNotifications(targetUserId)).emit(serverEvent, {
+          ...build(payload),
+          fromUserId: userId,
+        });
+      }));
+    };
 
-    socket.on('call:answer', ({ targetUserId, answer }: { targetUserId: string; answer: RTCSessionDescriptionInit }) => {
-      io.to(Rooms.userNotifications(targetUserId)).emit(Events.CALL_ANSWER, {
-        fromUserId: userId,
-        answer,
-      });
-    });
-
-    socket.on('call:ice_candidate', ({ targetUserId, candidate }: { targetUserId: string; candidate: RTCIceCandidateInit }) => {
-      io.to(Rooms.userNotifications(targetUserId)).emit(Events.CALL_ICE_CANDIDATE, {
-        fromUserId: userId,
-        candidate,
-      });
-    });
-
-    socket.on('call:initiate', ({ targetUserId, callType }: { targetUserId: string; callType: 'audio' | 'video' }) => {
-      console.log(`[Socket.IO] WebRTC call:initiate from ${userId} to ${targetUserId}`);
-      io.to(Rooms.userNotifications(targetUserId)).emit(Events.CALL_INITIATE, {
-        fromUserId: userId,
-        fromUsername: username,
-        callType,
-      });
-    });
-
-    socket.on('call:accept', ({ targetUserId }: { targetUserId: string }) => {
-      io.to(Rooms.userNotifications(targetUserId)).emit(Events.CALL_ACCEPT, {
-        fromUserId: userId,
-      });
-    });
-
-    socket.on('call:reject', ({ targetUserId }: { targetUserId: string }) => {
-      io.to(Rooms.userNotifications(targetUserId)).emit(Events.CALL_REJECT, {
-        fromUserId: userId,
-      });
-    });
-
-    socket.on('call:end', ({ targetUserId }: { targetUserId: string }) => {
-      io.to(Rooms.userNotifications(targetUserId)).emit(Events.CALL_END, {
-        fromUserId: userId,
-      });
-    });
+    relayCallEvent('call:offer', Events.CALL_OFFER, (p) => ({ fromUsername: username, offer: p.offer }));
+    relayCallEvent('call:answer', Events.CALL_ANSWER, (p) => ({ answer: p.answer }));
+    relayCallEvent('call:ice_candidate', Events.CALL_ICE_CANDIDATE, (p) => ({ candidate: p.candidate }));
+    relayCallEvent('call:initiate', Events.CALL_INITIATE, (p) => ({
+      fromUsername: username,
+      callType: p.callType === 'audio' ? 'audio' : 'video',
+    }));
+    relayCallEvent('call:accept', Events.CALL_ACCEPT, () => ({}));
+    relayCallEvent('call:reject', Events.CALL_REJECT, () => ({}));
+    relayCallEvent('call:end', Events.CALL_END, () => ({}));
 
     // ─── Group chat room management ──────────────────────────────────────────
 
-    socket.on('group:join', async ({ groupId }: { groupId: string }) => {
+    socket.on('group:join', safely('group:join', async ({ groupId }: { groupId?: unknown } = {}) => {
+      if (typeof groupId !== 'string' || !groupId) return;
+      if (!(await isGroupMember(userId, groupId))) return;
       await socket.join(Rooms.groupChat(groupId));
-    });
+    }));
 
     // ─── Disconnect ──────────────────────────────────────────────────────────
 
-    socket.on('disconnect', async (reason) => {
+    // Tell collab peers this user left (rooms are still known here)
+    socket.on('disconnecting', () => {
+      for (const room of socket.rooms) {
+        if (room.startsWith('collab:session:')) {
+          socket.to(room).emit(Events.COLLAB_LEAVE, { userId, username });
+        }
+      }
+    });
+
+    socket.on('disconnect', safely('disconnect', async (reason: string) => {
       console.log(`[Socket.IO] Client disconnected: ${userId} — ${reason}`);
 
       // Check if user has other active connections before marking offline
@@ -288,7 +374,24 @@ export function initSocketIO(httpServer: HTTPServer): SocketIOServer {
         await setUserOffline(userId);
         broadcastPresence(io, userId, 'offline');
       }
-    });
+    }));
+
+    // ─── Connection setup (after handlers are registered) ───────────────────
+
+    try {
+      // Join personal rooms
+      await socket.join(Rooms.userDesktop(userId));
+      await socket.join(Rooms.userFs(userId));
+      await socket.join(Rooms.userNotifications(userId));
+
+      // Mark user online
+      await setUserOnline(userId);
+    } catch (err) {
+      console.error('[Socket.IO] Connection setup failed:', err);
+    }
+
+    // Broadcast online status to friends
+    broadcastPresence(io, userId, 'online');
 
     // Client acknowledges it's ready
     socket.emit('ready', { userId });

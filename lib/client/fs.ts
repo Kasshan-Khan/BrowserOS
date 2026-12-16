@@ -1,0 +1,219 @@
+// Browser-side file helpers shared by the desktop and File Explorer:
+// dragging files between them, moving, opening, and refreshing views.
+
+import type { DragEvent } from 'react';
+import { showToast } from '@/components/ui/Toast';
+import { MAX_UPLOAD_BYTES } from '@/lib/files';
+import type { WindowInstance } from '@/store/window.store';
+
+export interface NodeRef {
+  id: string;
+  name: string;
+  type: 'FILE' | 'DIRECTORY';
+  parentId: string | null;
+  mimeType?: string | null;
+  storageKey?: string | null;
+}
+
+/** The icon for a file or folder. */
+export function nodeIcon(node: Pick<NodeRef, 'type' | 'mimeType' | 'storageKey'>): string {
+  if (node.type === 'DIRECTORY') return '📁';
+  const m = node.mimeType ?? '';
+  if (m.startsWith('image/')) return '🖼️';
+  if (m === 'application/pdf') return '📕';
+  if (m.startsWith('audio/')) return '🎵';
+  if (m.startsWith('video/')) return '🎬';
+  return node.storageKey ? '📦' : '📄';
+}
+
+export interface Crumb {
+  id: string | null;
+  name: string;
+}
+
+// ─── Change notifications ─────────────────────────────────────────────────────
+// Fired after this tab changes files, and when the server reports a change
+// (from this or another device). Views reload their folder when it fires.
+
+const FS_CHANGED = 'browseros:fs-changed';
+
+export function notifyFsChanged(): void {
+  if (typeof window !== 'undefined') window.dispatchEvent(new Event(FS_CHANGED));
+}
+
+/** Calls fn (at most once per burst of changes); returns the unsubscribe. */
+export function onFsChanged(fn: () => void): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const handler = () => {
+    clearTimeout(timer);
+    timer = setTimeout(fn, 150);
+  };
+  window.addEventListener(FS_CHANGED, handler);
+  return () => {
+    clearTimeout(timer);
+    window.removeEventListener(FS_CHANGED, handler);
+  };
+}
+
+// ─── Drag and drop ────────────────────────────────────────────────────────────
+
+const DRAG_TYPE = 'application/x-browseros-node';
+
+export function startNodeDrag(e: DragEvent, node: NodeRef): void {
+  const ref: NodeRef = { id: node.id, name: node.name, type: node.type, parentId: node.parentId, mimeType: node.mimeType, storageKey: node.storageKey };
+  e.dataTransfer.setData(DRAG_TYPE, JSON.stringify(ref));
+  e.dataTransfer.effectAllowed = 'move';
+}
+
+/** True while a BrowserOS file is being dragged (the data itself is only readable on drop). */
+export function isNodeDrag(e: DragEvent): boolean {
+  return Array.from(e.dataTransfer.types).includes(DRAG_TYPE);
+}
+
+/** True while files from the computer are being dragged in. */
+export function isUploadDrag(e: DragEvent): boolean {
+  return !isNodeDrag(e) && Array.from(e.dataTransfer.types).includes('Files');
+}
+
+/** Moves a dropped BrowserOS file, or uploads dropped computer files, into a folder. */
+export function handleDrop(e: DragEvent, folderId: string | null): void {
+  if (e.dataTransfer.files.length > 0 && !isNodeDrag(e)) {
+    uploadFiles(Array.from(e.dataTransfer.files), folderId);
+    return;
+  }
+  const dragged = droppedNode(e);
+  if (dragged && dragged.id !== folderId) moveNode(dragged, folderId);
+}
+
+// ─── Uploads ──────────────────────────────────────────────────────────────────
+
+/** Uploads files from the computer into a folder; shows progress and errors as toasts. */
+export async function uploadFiles(files: File[], parentId: string | null): Promise<void> {
+  let uploaded = 0;
+  for (const file of files) {
+    if (file.size > MAX_UPLOAD_BYTES) {
+      showToast({ type: 'error', message: `"${file.name}" is larger than 10 MB` });
+      continue;
+    }
+    const form = new FormData();
+    form.append('file', file);
+    if (parentId) form.append('parentId', parentId);
+    try {
+      const res = await fetch('/api/fs/upload', { method: 'POST', credentials: 'include', body: form });
+      if (!res.ok) {
+        const body = await res.json().catch(() => null);
+        showToast({ type: 'error', message: `"${file.name}": ${body?.error ?? 'upload failed'}` });
+        continue;
+      }
+      uploaded++;
+    } catch {
+      showToast({ type: 'error', message: `"${file.name}": no connection` });
+    }
+  }
+  if (uploaded > 0) {
+    notifyFsChanged();
+    showToast({ type: 'success', message: uploaded === 1 ? 'File uploaded' : `${uploaded} files uploaded` });
+  }
+}
+
+export function droppedNode(e: DragEvent): NodeRef | null {
+  try {
+    const ref = JSON.parse(e.dataTransfer.getData(DRAG_TYPE)) as NodeRef;
+    return typeof ref?.id === 'string' ? ref : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Moves a file or folder; shows the server's message if it is refused. */
+export async function moveNode(node: NodeRef, newParentId: string | null): Promise<boolean> {
+  if (node.parentId === newParentId || node.id === newParentId) return false;
+  try {
+    const res = await fetch(`/api/fs/${node.id}/move`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ newParentId }),
+    });
+    if (!res.ok) {
+      const body = await res.json().catch(() => null);
+      showToast({ type: 'error', message: body?.error ?? `Could not move "${node.name}"` });
+      return false;
+    }
+    notifyFsChanged();
+    return true;
+  } catch {
+    showToast({ type: 'error', message: `Could not move "${node.name}": no connection` });
+    return false;
+  }
+}
+
+// ─── Folders ──────────────────────────────────────────────────────────────────
+
+export async function listFolder(parentId: string | null): Promise<NodeRef[] | null> {
+  const res = await fetch(parentId ? `/api/fs?parentId=${parentId}` : '/api/fs', { credentials: 'include' });
+  if (!res.ok) return null;
+  const { data } = await res.json();
+  return data.nodes ?? [];
+}
+
+/** The user's /home/Desktop folder, created if it is missing. */
+export async function findDesktopFolder(): Promise<{ home: NodeRef; desktop: NodeRef } | null> {
+  const root = await listFolder(null);
+  const home = root?.find((n) => n.name === 'home' && n.type === 'DIRECTORY' && n.parentId === null);
+  if (!home) return null;
+  const inHome = await listFolder(home.id);
+  let desktop = inHome?.find((n) => n.name === 'Desktop' && n.type === 'DIRECTORY');
+  if (!desktop) {
+    const res = await fetch('/api/fs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ name: 'Desktop', type: 'DIRECTORY', parentId: home.id }),
+    });
+    if (!res.ok) return null;
+    desktop = (await res.json()).data.node as NodeRef;
+  }
+  return { home, desktop };
+}
+
+// ─── Opening ──────────────────────────────────────────────────────────────────
+
+/** Opens a file in the text editor, or a folder in File Explorer at the given breadcrumbs. */
+export function openNode(
+  openWindow: (w: Omit<WindowInstance, 'zIndex'>) => void,
+  node: NodeRef,
+  crumbsToNode: Crumb[] = [{ id: null, name: 'Home' }, { id: node.id, name: node.name }],
+): void {
+  const at = (n: number) => Math.round(Math.random() * 50 + n);
+  if (node.type === 'FILE' && node.storageKey) {
+    openWindow({
+      instanceId: `file-viewer-${node.id}`,
+      appId: 'file-viewer',
+      title: node.name,
+      x: at(70), y: at(50), width: 800, height: 600,
+      isMinimized: false, isMaximized: false,
+      appState: { fileId: node.id, fileName: node.name, mimeType: node.mimeType },
+    });
+    return;
+  }
+  if (node.type === 'DIRECTORY') {
+    openWindow({
+      instanceId: `file-explorer-${node.id}`,
+      appId: 'file-explorer',
+      title: node.name,
+      x: at(80), y: at(60), width: 900, height: 600,
+      isMinimized: false, isMaximized: false,
+      appState: { currentDirId: node.id, breadcrumbs: crumbsToNode },
+    });
+    return;
+  }
+  openWindow({
+    instanceId: `text-editor-${node.id}`,
+    appId: 'text-editor',
+    title: node.name,
+    x: at(50), y: at(50), width: 900, height: 650,
+    isMinimized: false, isMaximized: false,
+    appState: { fileId: node.id, fileName: node.name },
+  });
+}

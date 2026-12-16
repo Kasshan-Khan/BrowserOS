@@ -9,12 +9,18 @@ import { useAuthStore } from '@/store/auth.store';
 import { useRouter } from 'next/navigation';
 import { Clock } from './Clock';
 import { SystemTray } from './SystemTray';
+import { useIsMobile } from '@/hooks/useIsMobile';
 
 export function Taskbar() {
   const { taskbarApps } = useDesktopStore();
   const windows = useWindowStore((s) => s.windows);
   const { openWindow, focusWindow, minimizeWindow, restoreWindow } = useWindowStore();
   const router = useRouter();
+  const isMobile = useIsMobile();
+
+  const topWindowId = windows
+    .filter((w) => !w.isMinimized)
+    .reduce<{ id: string | null; z: number }>((top, w) => (w.zIndex > top.z ? { id: w.instanceId, z: w.zIndex } : top), { id: null, z: -1 }).id;
 
   function handleAppClick(appId: string) {
     const app = appRegistry.get(appId);
@@ -41,6 +47,8 @@ export function Taskbar() {
       const win = appWindows[0];
       if (win.isMinimized) {
         restoreWindow(win.instanceId);
+      } else if (win.instanceId !== topWindowId) {
+        focusWindow(win.instanceId); // covered by another window: bring it forward
       } else {
         minimizeWindow(win.instanceId);
       }
@@ -54,6 +62,14 @@ export function Taskbar() {
 
   return (
     <div className="taskbar" role="toolbar" aria-label="Taskbar">
+      {isMobile && (
+        <TaskbarButton
+          icon="🏠"
+          label="Home screen"
+          isActive={!topWindowId}
+          onClick={() => windows.forEach((w) => { if (!w.isMinimized) minimizeWindow(w.instanceId); })}
+        />
+      )}
       {/* App launcher button */}
       <TaskbarButton
         icon="🚀"
@@ -132,7 +148,7 @@ export function Taskbar() {
       <SystemTray />
 
       {/* Clock */}
-      <Clock />
+      {!isMobile && <Clock />}
     </div>
   );
 }

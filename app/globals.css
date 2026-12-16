@@ -39,6 +39,7 @@ html, body {
 .desktop-root {
   width: 100vw;
   height: 100vh;
+  height: 100dvh; /* phones: excludes the browser's address bar */
   overflow: hidden;
   position: relative;
   user-select: none;
@@ -191,4 +192,25 @@ html, body {
 
 .pointer-events-none {
   pointer-events: none;
+}
+
+/* ─── Phones: full-screen apps ─────────────────────────────────────────────── */
+.window-container.mobile .window-titlebar {
+  height: 44px;
+  cursor: default;
+}
+.window-container.mobile .traffic-light {
+  width: 22px;
+  height: 22px;
+  font-size: 14px;
+  opacity: 1;
+}
+.window-container.mobile .window-traffic-lights {
+  gap: 12px;
+}
+@media (max-width: 767px) {
+  .taskbar {
+    overflow-x: auto;
+    scrollbar-width: none;
+  }
 }

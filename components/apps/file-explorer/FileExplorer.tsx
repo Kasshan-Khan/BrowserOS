@@ -1,9 +1,14 @@
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import type { AppWindowProps } from '@/registry/app-registry';
 import type { FsNodeClient } from '@/store/fs.store';
 import { useWindowStore } from '@/store/window.store';
+import {
+  type Crumb, onFsChanged, notifyFsChanged, openNode,
+  startNodeDrag, isNodeDrag, isUploadDrag, handleDrop, uploadFiles, nodeIcon,
+} from '@/lib/client/fs';
+import { showToast } from '@/components/ui/Toast';
 
 export default function FileExplorer({ instanceId, appState, onStateChange, onClose }: AppWindowProps) {
   const openWindow = useWindowStore((s) => s.openWindow);
@@ -11,9 +16,13 @@ export default function FileExplorer({ instanceId, appState, onStateChange, onCl
   const [currentId, setCurrentId] = useState<string | null>(
     (appState.currentDirId as string) ?? null
   );
-  const [breadcrumbs, setBreadcrumbs] = useState<{ id: string | null; name: string }[]>([
-    { id: null, name: 'Home' },
-  ]);
+  const [breadcrumbs, setBreadcrumbs] = useState<Crumb[]>(
+    Array.isArray(appState.breadcrumbs) && appState.breadcrumbs.length > 0
+      ? (appState.breadcrumbs as Crumb[])
+      : [{ id: null, name: 'Home' }]
+  );
+  // Where a dragged file would land: a folder id, 'here' (the open folder) or a crumb index
+  const [dropTarget, setDropTarget] = useState<string | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [isLoading, setIsLoading] = useState(false);
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -21,8 +30,14 @@ export default function FileExplorer({ instanceId, appState, onStateChange, onCl
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; nodeId: string | null } | null>(null);
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
 
-  const loadDirectory = useCallback(async (dirId: string | null) => {
-    setIsLoading(true);
+  // Narrow windows: the path scrolls, keeping the open folder in view
+  const crumbsRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    crumbsRef.current?.scrollTo({ left: crumbsRef.current.scrollWidth });
+  }, [breadcrumbs]);
+
+  const loadDirectory = useCallback(async (dirId: string | null, silent = false) => {
+    if (!silent) setIsLoading(true);
     try {
       const url = dirId ? `/api/fs?parentId=${dirId}` : '/api/fs';
       const res = await fetch(url, { credentials: 'include' });
@@ -39,21 +54,24 @@ export default function FileExplorer({ instanceId, appState, onStateChange, onCl
 
   useEffect(() => {
     loadDirectory(currentId);
+    return onFsChanged(() => loadDirectory(currentId, true));
   }, [currentId, loadDirectory]);
 
   function navigateTo(node: FsNodeClient) {
     if (node.type !== 'DIRECTORY') return;
+    const next = [...breadcrumbs, { id: node.id, name: node.name }];
     setCurrentId(node.id);
-    setBreadcrumbs((prev) => [...prev, { id: node.id, name: node.name }]);
-    onStateChange({ ...appState, currentDirId: node.id });
+    setBreadcrumbs(next);
+    onStateChange({ ...appState, currentDirId: node.id, breadcrumbs: next });
     setSelected(new Set());
   }
 
   function navigateToBreadcrumb(index: number) {
     const crumb = breadcrumbs[index];
-    setBreadcrumbs((prev) => prev.slice(0, index + 1));
+    const next = breadcrumbs.slice(0, index + 1);
+    setBreadcrumbs(next);
     setCurrentId(crumb.id);
-    onStateChange({ ...appState, currentDirId: crumb.id });
+    onStateChange({ ...appState, currentDirId: crumb.id, breadcrumbs: next });
     setSelected(new Set());
   }
 
@@ -69,8 +87,12 @@ export default function FileExplorer({ instanceId, appState, onStateChange, onCl
       if (res.ok) {
         const { data } = await res.json();
         setNodes((prev) => [...prev, data.node]);
+        notifyFsChanged();
         setRenaming(data.node.id);
         setRenameValue(name);
+      } else {
+        const body = await res.json().catch(() => null);
+        showToast({ type: 'error', message: body?.error ?? 'Could not create it' });
       }
     } catch (err) {
       console.error('Failed to create', err);
@@ -83,6 +105,7 @@ export default function FileExplorer({ instanceId, appState, onStateChange, onCl
     }
     setNodes((prev) => prev.filter((n) => !selected.has(n.id)));
     setSelected(new Set());
+    notifyFsChanged();
   }
 
   async function commitRename(id: string) {
@@ -100,12 +123,46 @@ export default function FileExplorer({ instanceId, appState, onStateChange, onCl
       if (res.ok) {
         const { data } = await res.json();
         setNodes((prev) => prev.map((n) => (n.id === id ? data.node : n)));
+        notifyFsChanged();
+      } else {
+        const body = await res.json().catch(() => null);
+        if (body?.error) showToast({ type: 'error', message: body.error });
       }
     } catch (err) {
       console.error('Rename failed', err);
     } finally {
       setRenaming(null);
     }
+  }
+
+  function dropProps(key: string, targetId: string | null) {
+    return {
+      onDragOver: (e: React.DragEvent) => {
+        if (!isNodeDrag(e) && !isUploadDrag(e)) return;
+        e.preventDefault();
+        e.stopPropagation();
+        e.dataTransfer.dropEffect = isUploadDrag(e) ? 'copy' : 'move';
+        setDropTarget(key);
+      },
+      onDragLeave: (e: React.DragEvent) => {
+        if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDropTarget((t) => (t === key ? null : t));
+      },
+      onDrop: (e: React.DragEvent) => {
+        e.preventDefault();
+        e.stopPropagation();
+        setDropTarget(null);
+        handleDrop(e, targetId);
+      },
+    };
+  }
+
+  function itemDragProps(node: FsNodeClient) {
+    return {
+      draggable: renaming !== node.id,
+      onDragStart: (e: React.DragEvent) => startNodeDrag(e, node),
+      ...(node.type === 'DIRECTORY' ? dropProps(node.id, node.id) : {}),
+      isDropTarget: dropTarget === node.id,
+    };
   }
 
   const sortedNodes = [...nodes].sort((a, b) => {
@@ -132,14 +189,18 @@ export default function FileExplorer({ instanceId, appState, onStateChange, onCl
         >←</button>
 
         {/* Breadcrumbs */}
-        <div className="flex items-center gap-1 flex-1 overflow-hidden">
+        <div ref={crumbsRef} className="flex items-center gap-1 flex-1 min-w-0 overflow-x-auto whitespace-nowrap" style={{ scrollbarWidth: 'none' }}>
           {breadcrumbs.map((crumb, i) => (
-            <span key={i} className="flex items-center gap-1">
+            <span key={i} className="flex items-center gap-1 flex-shrink-0">
               {i > 0 && <span style={{ color: '#6c7086' }}>/</span>}
               <button
                 onClick={() => navigateToBreadcrumb(i)}
-                className="text-sm hover:underline truncate max-w-[120px]"
-                style={{ color: i === breadcrumbs.length - 1 ? '#cdd6f4' : '#89b4fa' }}
+                {...(i < breadcrumbs.length - 1 ? dropProps(`crumb-${i}`, crumb.id) : {})}
+                className="text-sm hover:underline truncate max-w-[120px] rounded px-1"
+                style={{
+                  color: i === breadcrumbs.length - 1 ? '#cdd6f4' : '#89b4fa',
+                  background: dropTarget === `crumb-${i}` ? 'rgba(137,180,250,0.25)' : 'transparent',
+                }}
               >
                 {crumb.name}
               </button>
@@ -149,6 +210,20 @@ export default function FileExplorer({ instanceId, appState, onStateChange, onCl
 
         <button onClick={() => createNew('DIRECTORY')} className="px-2 py-1 rounded text-xs hover:bg-white/10" title="New Folder">📁+</button>
         <button onClick={() => createNew('FILE')} className="px-2 py-1 rounded text-xs hover:bg-white/10" title="New File">📄+</button>
+        <label className="px-2 py-1 rounded text-xs hover:bg-white/10 cursor-pointer" title="Upload files">
+          ⬆
+          <input
+            type="file"
+            multiple
+            className="hidden"
+            aria-label="Upload files"
+            onChange={(e) => {
+              const files = Array.from(e.target.files ?? []);
+              e.target.value = '';
+              if (files.length > 0) uploadFiles(files, currentId);
+            }}
+          />
+        </label>
         {selected.size > 0 && (
           <button onClick={deleteSelected} className="px-2 py-1 rounded text-xs hover:bg-red-500/20" style={{ color: '#f38ba8' }} title="Delete">🗑</button>
         )}
@@ -159,7 +234,11 @@ export default function FileExplorer({ instanceId, appState, onStateChange, onCl
       </div>
 
       {/* File grid/list */}
-      <div className="flex-1 overflow-auto p-3">
+      <div
+        className="flex-1 overflow-auto p-3"
+        {...dropProps('here', currentId)}
+        style={{ outline: dropTarget === 'here' ? '2px dashed rgba(137,180,250,0.5)' : 'none', outlineOffset: -6 }}
+      >
         {isLoading ? (
           <div className="flex items-center justify-center h-full" style={{ color: '#6c7086' }}>Loading…</div>
         ) : sortedNodes.length === 0 ? (
@@ -173,6 +252,7 @@ export default function FileExplorer({ instanceId, appState, onStateChange, onCl
               <FileGridItem
                 key={node.id}
                 node={node}
+                {...itemDragProps(node)}
                 isSelected={selected.has(node.id)}
                 isRenaming={renaming === node.id}
                 renameValue={renameValue}
@@ -182,24 +262,7 @@ export default function FileExplorer({ instanceId, appState, onStateChange, onCl
                   e.stopPropagation();
                   setSelected(e.ctrlKey || e.metaKey ? new Set([...Array.from(selected), node.id]) : new Set([node.id]));
                 }}
-                onDoubleClick={() => {
-                  if (node.type === 'DIRECTORY') {
-                    navigateTo(node);
-                  } else {
-                    openWindow({
-                      instanceId: `text-editor-${node.id}`,
-                      appId: 'text-editor',
-                      title: node.name,
-                      x: Math.round(Math.random() * 50 + 50),
-                      y: Math.round(Math.random() * 50 + 50),
-                      width: 900,
-                      height: 650,
-                      isMinimized: false,
-                      isMaximized: false,
-                      appState: { fileId: node.id, fileName: node.name },
-                    });
-                  }
-                }}
+                onDoubleClick={() => (node.type === 'DIRECTORY' ? navigateTo(node) : openNode(openWindow, node))}
                 onContextMenu={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
@@ -215,29 +278,13 @@ export default function FileExplorer({ instanceId, appState, onStateChange, onCl
               <FileListItem
                 key={node.id}
                 node={node}
+                {...itemDragProps(node)}
                 isSelected={selected.has(node.id)}
                 onClick={(e) => {
                   e.stopPropagation();
                   setSelected(e.ctrlKey || e.metaKey ? new Set([...Array.from(selected), node.id]) : new Set([node.id]));
                 }}
-                onDoubleClick={() => {
-                  if (node.type === 'DIRECTORY') {
-                    navigateTo(node);
-                  } else {
-                    openWindow({
-                      instanceId: `text-editor-${node.id}`,
-                      appId: 'text-editor',
-                      title: node.name,
-                      x: Math.round(Math.random() * 50 + 50),
-                      y: Math.round(Math.random() * 50 + 50),
-                      width: 900,
-                      height: 650,
-                      isMinimized: false,
-                      isMaximized: false,
-                      appState: { fileId: node.id, fileName: node.name },
-                    });
-                  }
-                }}
+                onDoubleClick={() => (node.type === 'DIRECTORY' ? navigateTo(node) : openNode(openWindow, node))}
               />
             ))}
           </div>
@@ -273,8 +320,15 @@ export default function FileExplorer({ instanceId, appState, onStateChange, onCl
   );
 }
 
-function FileGridItem({ node, isSelected, isRenaming, renameValue, onRenameChange, onRenameCommit, onClick, onDoubleClick, onContextMenu }: {
+function FileGridItem({ node, isSelected, isRenaming, renameValue, onRenameChange, onRenameCommit, onClick, onDoubleClick, onContextMenu, isDropTarget, ...drag }: {
   node: FsNodeClient;
+  draggable: boolean;
+  onDragStart: (e: React.DragEvent) => void;
+  onDragOver?: (e: React.DragEvent) => void;
+  onDragLeave?: (e: React.DragEvent) => void;
+  onDrop?: (e: React.DragEvent) => void;
+  isDropTarget: boolean;
+
   isSelected: boolean;
   isRenaming: boolean;
   renameValue: string;
@@ -286,13 +340,14 @@ function FileGridItem({ node, isSelected, isRenaming, renameValue, onRenameChang
 }) {
   return (
     <div
+      {...drag}
       className="flex flex-col items-center gap-1 p-2 rounded-lg cursor-default"
-      style={{ background: isSelected ? 'rgba(137,180,250,0.15)' : 'transparent' }}
+      style={{ background: isDropTarget ? 'rgba(137,180,250,0.35)' : isSelected ? 'rgba(137,180,250,0.15)' : 'transparent' }}
       onClick={onClick}
       onDoubleClick={onDoubleClick}
       onContextMenu={onContextMenu}
     >
-      <span className="text-3xl">{node.type === 'DIRECTORY' ? '📁' : '📄'}</span>
+      <span className="text-3xl">{nodeIcon(node)}</span>
       {isRenaming ? (
         <input
           autoFocus
@@ -313,20 +368,28 @@ function FileGridItem({ node, isSelected, isRenaming, renameValue, onRenameChang
   );
 }
 
-function FileListItem({ node, isSelected, onClick, onDoubleClick }: {
+function FileListItem({ node, isSelected, onClick, onDoubleClick, isDropTarget, ...drag }: {
   node: FsNodeClient;
+  draggable: boolean;
+  onDragStart: (e: React.DragEvent) => void;
+  onDragOver?: (e: React.DragEvent) => void;
+  onDragLeave?: (e: React.DragEvent) => void;
+  onDrop?: (e: React.DragEvent) => void;
+  isDropTarget: boolean;
+
   isSelected: boolean;
   onClick: (e: React.MouseEvent) => void;
   onDoubleClick: () => void;
 }) {
   return (
     <div
+      {...drag}
       className="flex items-center gap-3 px-2 py-1.5 rounded-lg cursor-default text-sm"
-      style={{ background: isSelected ? 'rgba(137,180,250,0.15)' : 'transparent' }}
+      style={{ background: isDropTarget ? 'rgba(137,180,250,0.35)' : isSelected ? 'rgba(137,180,250,0.15)' : 'transparent' }}
       onClick={onClick}
       onDoubleClick={onDoubleClick}
     >
-      <span>{node.type === 'DIRECTORY' ? '📁' : '📄'}</span>
+      <span>{nodeIcon(node)}</span>
       <span className="flex-1 truncate" style={{ color: '#cdd6f4' }}>{node.name}</span>
       <span className="text-xs" style={{ color: '#6c7086' }}>
         {node.type === 'FILE' ? formatBytes(node.size) : ''}

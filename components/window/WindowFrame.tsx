@@ -3,6 +3,7 @@
 import { useCallback, useRef, useEffect } from 'react';
 import { useWindowStore, type WindowInstance } from '@/store/window.store';
 import { appRegistry, type AppDefinition } from '@/registry/app-registry';
+import { useIsMobile } from '@/hooks/useIsMobile';
 
 interface Props {
   window: WindowInstance;
@@ -25,12 +26,22 @@ export function WindowFrame({ window: win, app }: Props) {
     updateAppState,
   } = useWindowStore();
 
+  const isMobile = useIsMobile();
   const frameRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef({ dragging: false, startX: 0, startY: 0, winX: 0, winY: 0 });
   const resizeRef = useRef({ resizing: false, edge: '', startX: 0, startY: 0, winX: 0, winY: 0, winW: 0, winH: 0 });
 
   // ─── Compute actual window style ──────────────────────────────────────────
-  const style: React.CSSProperties = win.isMaximized
+  const style: React.CSSProperties = isMobile
+    ? {
+        left: 0,
+        top: 0,
+        width: '100vw',
+        height: `calc(100dvh - ${TASKBAR_HEIGHT}px)`,
+        borderRadius: 0,
+        zIndex: win.zIndex,
+      }
+    : win.isMaximized
     ? {
         left: 0,
         top: 0,
@@ -55,7 +66,7 @@ export function WindowFrame({ window: win, app }: Props) {
 
   const handleTitleBarMouseDown = useCallback(
     (e: React.MouseEvent) => {
-      if (win.isMaximized) return;
+      if (win.isMaximized || isMobile) return;
       if ((e.target as HTMLElement).closest('.traffic-light')) return;
 
       focusWindow(win.instanceId);
@@ -159,7 +170,7 @@ export function WindowFrame({ window: win, app }: Props) {
   return (
     <div
       ref={frameRef}
-      className={`window-container ${!win.isMinimized ? 'focused' : ''}`}
+      className={`window-container ${!win.isMinimized ? 'focused' : ''} ${isMobile ? 'mobile' : ''}`}
       style={style}
       onMouseDown={() => focusWindow(win.instanceId)}
     >
@@ -167,7 +178,7 @@ export function WindowFrame({ window: win, app }: Props) {
       <div
         className="window-titlebar"
         onMouseDown={handleTitleBarMouseDown}
-        onDoubleClick={handleTitleBarDoubleClick}
+        onDoubleClick={isMobile ? undefined : handleTitleBarDoubleClick}
       >
         {/* Traffic lights */}
         <div className="window-traffic-lights">
@@ -181,11 +192,11 @@ export function WindowFrame({ window: win, app }: Props) {
             onClick={() => minimizeWindow(win.instanceId)}
             title="Minimize"
           >−</button>
-          <button
+          {!isMobile && <button
             className="traffic-light maximize"
             onClick={() => win.isMaximized ? unmaximizeWindow(win.instanceId) : maximizeWindow(win.instanceId)}
             title={win.isMaximized ? 'Restore' : 'Maximize'}
-          >+</button>
+          >+</button>}
         </div>
 
         {/* Title */}
@@ -211,7 +222,7 @@ export function WindowFrame({ window: win, app }: Props) {
       </div>
 
       {/* Resize handles */}
-      {!win.isMaximized && (
+      {!win.isMaximized && !isMobile && (
         <>
           <ResizeHandle edge="n" onMouseDown={handleResizeMouseDown} />
           <ResizeHandle edge="s" onMouseDown={handleResizeMouseDown} />

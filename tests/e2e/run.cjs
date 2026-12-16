@@ -245,6 +245,14 @@ async function cleanup(prisma, redis, users) {
     check('rename works', ren.status === 200, ren.status);
     check("alice's rename leaves bob's paths alone", (await getNode(bob, bFile.id))?.path === `${bDir.path}/b.txt` && (await getNode(bob, bDeep.id))?.path === `${bDir.path}/sub/deep.txt`);
     check("alice's own child path follows the rename", (await getNode(alice, aFile.id))?.path === `/${isoName}-renamed/a.txt`);
+    // Top-level names only clash with the user's own top-level items
+    const bTop = await mk(bob, `${isoName}-b`, 'DIRECTORY');
+    const bobRen = await api(bob, 'PATCH', `/api/fs/${bTop.id}`, { name: `${isoName}-renamed` });
+    check("a top-level rename is not blocked by another user's item", bobRen.status === 200, `${bobRen.status} ${bobRen.text.slice(0, 120)}`);
+    await mk(alice, `e2e-top-${RUN_ID}.txt`, 'FILE', null, 'a');
+    const bInDir = await mk(bob, `e2e-top-${RUN_ID}.txt`, 'FILE', bDir.id, 'b');
+    const bobToTop = await api(bob, 'POST', `/api/fs/${bInDir.id}/move`, { newParentId: null });
+    check("a move to the top level is not blocked by another user's item", bobToTop.status === 200, `${bobToTop.status} ${bobToTop.text.slice(0, 120)}`);
     const del = await api(alice, 'DELETE', `/api/fs/${aDir.id}`);
     check('delete works', del.status === 204 || del.status === 200, del.status);
     check("alice's delete leaves bob's files alone", (await getNode(bob, bFile.id))?.name === 'b.txt' && (await getNode(bob, bDeep.id))?.name === 'deep.txt');

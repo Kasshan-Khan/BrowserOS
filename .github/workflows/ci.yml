@@ -1,0 +1,71 @@
+# Checks every push to main and every pull request before Render deploys it.
+# Runs on GitHub's servers: it uses no Render hours and touches no production data.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: Typecheck, test, migrate, build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    # Throwaway database, used only to check the migrations
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: browseros
+          POSTGRES_PASSWORD: browseros
+          POSTGRES_DB: browseros
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U browseros"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+
+    env:
+      DATABASE_URL: postgresql://browseros:browseros@localhost:5432/browseros?schema=public
+      NEXT_TELEMETRY_DISABLED: 1
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24 # same major version as Render
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Generate Prisma client
+        run: npx prisma generate
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Migrations apply cleanly and match the schema
+        # Fails if schema.prisma was changed without a matching migration
+        run: |
+          npx prisma migrate deploy
+          npx prisma migrate diff --from-url "$DATABASE_URL" --to-schema-datamodel prisma/schema.prisma --exit-code
+
+      - name: Build
+        run: npm run build

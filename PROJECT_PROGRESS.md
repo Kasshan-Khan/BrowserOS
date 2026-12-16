@@ -126,7 +126,7 @@
 - `GET/DELETE /api/admin/audit` — Admin-only audit log access
 - Dependencies kept free of known vulnerabilities (`npm audit`: 0); patched transitive versions pinned with `overrides`
 - Deploys apply versioned migrations (`prisma migrate deploy`) instead of `db push`; `GET /api/health` reports database and Redis status
-- CI on GitHub Actions: typecheck, unit tests, migrations checked against `schema.prisma` on a fresh Postgres, production build, end-to-end suite against the built app
+- CI on GitHub Actions: typecheck, unit tests, migrations checked against `schema.prisma` on a fresh Postgres, production build, end-to-end and browser UI suites against the built app
 - Prisma config moved to `prisma.config.ts` (`package.json#prisma` is deprecated and removed in Prisma 7)
 
 ---
@@ -137,8 +137,8 @@
 - [x] File upload support (Supabase Storage for binary files)
 - [x] Drag-and-drop between File Explorer and desktop
 - [x] Phone layout
-- [x] End-to-end tests: `npm run test:e2e` (HTTP and Socket.IO, 103 checks, runs in CI with a Supabase Storage stand-in)
-- [ ] Browser UI tests (Playwright)
+- [x] End-to-end tests: `npm run test:e2e` (HTTP and Socket.IO, 105 checks, runs in CI with a Supabase Storage stand-in)
+- [x] Browser UI tests: `npm run test:ui` (Playwright in Chromium: auth, windows, File Explorer, drag and drop, phone layout; runs in CI)
 - [ ] Unit tests for VFS logic and auth (security guards, collab merge logic, window store, VFS repair, upload rules and email settings are covered: `npm test`)
 - [ ] Docker production image
 

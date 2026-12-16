@@ -82,7 +82,13 @@ Run the end-to-end suite against a running local server (`npm run build && npm s
 npm run test:e2e
 ```
 
-Every push to `main` and every pull request is checked by GitHub Actions (`.github/workflows/ci.yml`): typecheck, unit tests, migrations applied to a fresh database and compared with `schema.prisma`, a production build, and the end-to-end suite against the built app with its own Postgres and Redis.
+Run the browser UI tests (Playwright, Chromium) against the same running server: sign-up and login, opening apps and windows, File Explorer, drag and drop between the desktop and File Explorer, and the phone layout. Install the browser once with `npx playwright install chromium`; the same localhost-only rule applies:
+
+```bash
+npm run test:ui
+```
+
+Every push to `main` and every pull request is checked by GitHub Actions (`.github/workflows/ci.yml`): typecheck, unit tests, migrations applied to a fresh database and compared with `schema.prisma`, a production build, and the end-to-end and browser UI suites against the built app with its own Postgres and Redis.
 
 Prisma settings (schema path, migrations, seed command) live in `prisma.config.ts`, which also loads `.env` for the Prisma CLI.
 

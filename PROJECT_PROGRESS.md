@@ -32,7 +32,7 @@
 - `POST /api/auth/reset-password` — Password reset: emailed through Brevo's HTTPS API (`BREVO_API_KEY`, no domain needed; Render free blocks SMTP), sent without delaying the response (no account enumeration by timing); only a SHA-256 hash of the token is stored; one open link per account, 1 hour, single use, all links and sessions revoked on reset; links never logged in production
 - `GET/DELETE /api/auth/sessions` — Multi-device session management
 - HTTP-only secure cookies
-- Redis sliding-window rate limiting on auth endpoints
+- Redis sliding-window rate limiting on auth endpoints, keyed by an IP forged headers cannot change (Cloudflare's `CF-Connecting-IP` from Render's proxy only; IPv6 per /64)
 - Audit logging on all auth events
 - Login page, Signup page, Reset password page (all with Suspense)
 
@@ -109,7 +109,7 @@
 ### Phase 9 — Security ✅
 - Argon2id password hashing (65536 MB, 3 iterations, 4 parallelism)
 - HTTP-only, SameSite=lax, Secure cookies
-- Redis sliding-window rate limiting on auth endpoints
+- Redis sliding-window rate limiting on auth endpoints, keyed by an IP forged headers cannot change (Cloudflare's `CF-Connecting-IP` from Render's proxy only; IPv6 per /64)
 - Zod validation on all API inputs
 - RBAC on all VFS operations (OWNER/EDITOR/VIEWER)
 - CSRF protection: middleware rejects cross-origin POST/PUT/PATCH/DELETE on `/api/*` (Origin / Sec-Fetch-Site check)
@@ -137,7 +137,7 @@
 - [x] File upload support (Supabase Storage for binary files)
 - [x] Drag-and-drop between File Explorer and desktop
 - [x] Phone layout
-- [x] End-to-end tests: `npm run test:e2e` (HTTP and Socket.IO, 101 checks, runs in CI with a Supabase Storage stand-in)
+- [x] End-to-end tests: `npm run test:e2e` (HTTP and Socket.IO, 103 checks, runs in CI with a Supabase Storage stand-in)
 - [ ] Browser UI tests (Playwright)
 - [ ] Unit tests for VFS logic and auth (security guards, collab merge logic, window store, VFS repair, upload rules and email settings are covered: `npm test`)
 - [ ] Docker production image

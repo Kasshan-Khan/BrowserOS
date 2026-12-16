@@ -91,9 +91,9 @@ BrowserOS is designed to be easily deployed to serverful hosting platforms like 
 1. Create a new **Web Service** on Render and connect your GitHub repository.
 2. Set the **Build Command** to:
    ```bash
-   npm install --include=dev && npx prisma generate && npx prisma db push && npm run build
+   npm install --include=dev && npx prisma generate && npx prisma migrate deploy && npm run build
    ```
-   *(We use `db push` instead of `migrate deploy` for seamless schema syncing without requiring local SQL generation).*
+   *(`migrate deploy` only applies the reviewed SQL files in `prisma/migrations`; it never drops or rewrites anything on its own, unlike `db push`.)*
 3. Set the **Start Command** to:
    ```bash
    npm run start
@@ -111,6 +111,13 @@ Add the following Environment Variables in your Render dashboard:
 | `NEXT_PUBLIC_SOCKET_URL` | Your actual Render App URL | `https://browseros-ax13.onrender.com` |
 
 Save and deploy! BrowserOS will boot up, connect to your cloud databases, and handle thousands of real-time WebSocket connections.
+
+### Changing the database schema
+1. Edit `prisma/schema.prisma`, then run `npx prisma migrate dev --name <change>` locally. It writes a new SQL file under `prisma/migrations`.
+2. Read the generated SQL, then commit it with the schema change. The next deploy applies it with `migrate deploy`.
+
+### Health check & keeping Supabase awake
+`GET /api/health` checks the database and Redis and returns `200` (or `503` if either is down). A free Supabase project pauses after a week without activity, and deploys then fail with `P1001`. Point an uptime monitor at `/api/health` (daily is enough) so the database stays active.
 
 ---
 

@@ -61,9 +61,6 @@
     "zod": "^4.6.7",
     "zustand": "^5.0.5"
   },
-  "prisma": {
-    "seed": "tsx prisma/seed.ts"
-  },
   "allowScripts": {
     "@prisma/client@6.19.3": true,
     "@prisma/engines@6.19.3": true,

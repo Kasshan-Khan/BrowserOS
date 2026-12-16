@@ -39,6 +39,15 @@ interface WindowStore {
 
 const BASE_Z = 100;
 
+/** Identifies the document a window shows, or null for a plain app window. */
+function documentKey(w: { appState?: Record<string, unknown> }): string | null {
+  const fileId = w.appState?.fileId;
+  if (typeof fileId !== 'string' || !fileId) return null;
+  const session = w.appState?.collabSession as { sessionId?: unknown } | undefined;
+  const sessionId = typeof session?.sessionId === 'string' ? session.sessionId : '';
+  return `${fileId}|${sessionId}`;
+}
+
 export const useWindowStore = create<WindowStore>()(
   devtools(
     immer((set, get) => ({
@@ -48,10 +57,17 @@ export const useWindowStore = create<WindowStore>()(
       openWindow: (windowDef) => {
         const { maxZIndex, windows } = get();
 
-        // Prevent duplicate single-instance apps
-        const existing = windows.find(
-          (w) => w.appId === windowDef.appId && !w.isMinimized
-        );
+        // A window that shows a document (a file, or a file in a live collab
+        // session) is one per document, so several files can be open at once
+        // and opening the same one again just brings its window forward.
+        // Launching an app without a document focuses its open window.
+        const docKey = documentKey(windowDef);
+        const existing = docKey
+          ? windows.find(
+              (w) => w.instanceId === windowDef.instanceId ||
+                (w.appId === windowDef.appId && documentKey(w) === docKey)
+            )
+          : windows.find((w) => w.appId === windowDef.appId && !w.isMinimized);
         if (existing) {
           // Focus instead of opening new
           set((state) => {

@@ -125,7 +125,7 @@ function registerGlobalHandlers(socket: Socket): void {
     const app = appRegistry.get('collab-editor');
     if (app) {
       useWindowStore.getState().openWindow({
-        instanceId: `collab-${inviteData.fileId}`,
+        instanceId: `collab-${inviteData.sessionId}`, // one window per session
         appId: 'collab-editor',
         title: inviteData.fileName,
         x: Math.round(window.innerWidth / 2 - app.defaultSize.width / 2),

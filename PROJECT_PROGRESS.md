@@ -112,6 +112,8 @@
 - CSP + security headers in next.config.ts
 - Timing-safe login (constant-time even for missing users)
 - `GET/DELETE /api/admin/audit` — Admin-only audit log access
+- Dependencies kept free of known vulnerabilities (`npm audit`: 0); patched transitive versions pinned with `overrides`
+- Deploys apply versioned migrations (`prisma migrate deploy`) instead of `db push`; `GET /api/health` reports database and Redis status
 
 ---
 
@@ -168,6 +170,10 @@
 **Decision:** Middleware checks `Origin` / `Sec-Fetch-Site` on state-changing API calls instead of CSRF tokens.
 **Rationale:** Same protection with SameSite=Lax cookies, no client changes, and nothing to store per session.
 
+### ADR-009: Versioned migrations on deploy
+**Decision:** Render runs `prisma migrate deploy` with the SQL files in `prisma/migrations`, not `prisma db push`.
+**Rationale:** `db push` changes the production schema directly from `schema.prisma`, with no reviewed SQL and no history, and can drop data. Migrations are reviewed and committed, and are applied in order exactly once.
+
 ---
 
 ## Commit History
@@ -194,3 +200,4 @@
 | GET/POST/DELETE | /api/fs/[nodeId]/permissions | RBAC |
 | GET | /api/search | Unified search |
 | GET | /api/admin/audit | Audit logs (admin) |
+| GET | /api/health | Database + Redis status (public) |

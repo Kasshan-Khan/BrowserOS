@@ -3,6 +3,7 @@ import { createServer } from 'http';
 import { parse } from 'url';
 import next from 'next';
 import { initSocketIO } from './lib/socket/server';
+import { CLIENT_IP_HEADER, clientIpFrom, isPrivateAddress } from './lib/client-ip';
 
 const dev = process.env.NODE_ENV !== 'production';
 const hostname: string = 'localhost';
@@ -10,10 +11,18 @@ const port = parseInt(process.env.PORT || '3000', 10);
 
 const app = next({ dev, hostname, port });
 const handle = app.getRequestHandler();
+let warnedNoClientIp = false;
 
 app.prepare().then(() => {
   const server = createServer((req, res) => {
     try {
+      // The only client IP the app trusts; any value the client sent is replaced.
+      const clientIp = clientIpFrom(req.socket.remoteAddress, req.headers['cf-connecting-ip']);
+      req.headers[CLIENT_IP_HEADER] = clientIp;
+      if (!dev && !warnedNoClientIp && !req.headers['cf-connecting-ip'] && isPrivateAddress(clientIp) && !clientIp.startsWith('127.') && clientIp !== '::1') {
+        warnedNoClientIp = true;
+        console.warn('[client-ip] Requests come through a proxy without CF-Connecting-IP: all clients share one rate limit');
+      }
       const parsedUrl = parse(req.url!, true);
       handle(req, res, parsedUrl);
     } catch (err) {

@@ -517,6 +517,23 @@ async function cleanup(prisma, redis, users) {
     check('active users pass the re-check', aliceOk.status === 200 && aliceRecheck.status === 200, aliceRecheck.status);
     await prisma.user.update({ where: { id: carol.id }, data: { isActive: true } });
 
+    // ── Rate limits ──
+    console.log('\nRate limits');
+    await clearAuthLimits(redis);
+    for (let i = 1; i <= 3; i++) {
+      await api(null, 'POST', '/api/auth/login', { email: `nobody_${RUN_ID}@e2e.test`, password: 'wrong-password' }, {
+        'X-Forwarded-For': `1.2.3.${i}`, 'X-Real-IP': `1.2.3.${i}`, 'X-BrowserOS-Client-IP': `1.2.3.${i}`,
+      });
+    }
+    const limitKeys = await redis.keys('rate_limit:auth:*');
+    check('forged X-Forwarded-For and client-IP headers share one rate limit',
+      limitKeys.length === 1 && !limitKeys[0].includes('1.2.3.') && (await redis.zcard(limitKeys[0])) === 3, limitKeys.join(' '));
+    await clearAuthLimits(redis);
+    // The suite connects from loopback, which counts as a proxy on this machine
+    await api(null, 'POST', '/api/auth/login', { email: `nobody_${RUN_ID}@e2e.test`, password: 'wrong-password' }, { 'CF-Connecting-IP': '203.0.113.9' });
+    const cfKeys = await redis.keys('rate_limit:auth:*');
+    check('CF-Connecting-IP from a proxy sets the client', cfKeys.length === 1 && cfKeys[0] === 'rate_limit:auth:203.0.113.9', cfKeys.join(' '));
+
     // ── Password reset ──
     console.log('\nPassword reset');
     await clearAuthLimits(redis); // this section makes several auth requests

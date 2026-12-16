@@ -8,7 +8,7 @@
     "start": "cross-env NODE_ENV=production tsx --conditions react-server server.ts",
     "lint": "next lint",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test tests/ssrf.test.ts tests/origin.test.ts tests/collab.test.ts tests/validation.test.ts tests/window-store.test.ts tests/vfs-repair.test.ts",
+    "test": "tsx --test tests/ssrf.test.ts tests/origin.test.ts tests/collab.test.ts tests/validation.test.ts tests/window-store.test.ts tests/vfs-repair.test.ts tests/email-config.test.ts",
     "test:e2e": "node tests/e2e/run.cjs",
     "repair:vfs": "tsx scripts/repair-vfs.ts",
     "prisma:generate": "prisma generate",

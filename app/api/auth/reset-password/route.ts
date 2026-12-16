@@ -8,6 +8,8 @@ import { audit } from '@/lib/audit';
 import { ok, badRequest, tooManyRequests, handleApiError, getClientIp } from '@/lib/api';
 import { randomBytes } from 'crypto';
 import { addHours } from 'date-fns';
+import { hashResetToken, resetEmail, RESET_TOKEN_HOURS } from '@/lib/auth/password-reset';
+import { isEmailConfigured, sendEmail } from '@/lib/email';
 
 // POST /api/auth/reset-password — Request a reset token
 export async function POST(request: NextRequest) {
@@ -25,7 +27,7 @@ export async function POST(request: NextRequest) {
       const input = passwordResetSchema.parse(body);
 
       const resetToken = await prisma.passwordResetToken.findUnique({
-        where: { token: input.token },
+        where: { token: hashResetToken(input.token) },
         include: { user: true },
       });
 
@@ -44,8 +46,9 @@ export async function POST(request: NextRequest) {
           where: { id: resetToken.userId },
           data: { passwordHash },
         }),
-        prisma.passwordResetToken.update({
-          where: { id: resetToken.id },
+        // This link and any other open link for the account stop working
+        prisma.passwordResetToken.updateMany({
+          where: { userId: resetToken.userId, usedAt: null },
           data: { usedAt: new Date() },
         }),
       ]);
@@ -73,17 +76,35 @@ export async function POST(request: NextRequest) {
       // Always return success to prevent email enumeration
       if (user) {
         const token = randomBytes(32).toString('hex');
-        await prisma.passwordResetToken.create({
-          data: {
-            userId: user.id,
-            token,
-            expiresAt: addHours(new Date(), 1),
-          },
-        });
+        // A new link replaces any earlier one that was not used
+        await prisma.$transaction([
+          prisma.passwordResetToken.deleteMany({ where: { userId: user.id, usedAt: null } }),
+          prisma.passwordResetToken.create({
+            data: {
+              userId: user.id,
+              token: hashResetToken(token),
+              expiresAt: addHours(new Date(), RESET_TOKEN_HOURS),
+            },
+          }),
+        ]);
 
-        // In production, send email with reset link
-        // For now, log it (replace with email service)
-        console.log(`[Password Reset] Token for ${input.email}: ${token}`);
+        // Never built from the request: a forged Host header would put another site in the link
+        const appUrl = process.env.NEXT_PUBLIC_APP_URL || (process.env.NODE_ENV !== 'production' ? new URL(request.url).origin : '');
+        const link = `${appUrl}/reset-password?token=${token}`;
+        if (!appUrl) {
+          console.warn('[Password Reset] NEXT_PUBLIC_APP_URL is not set: reset email not sent');
+        } else if (isEmailConfigured()) {
+          // Not awaited: the response must take as long whether or not the
+          // account exists, or its timing would reveal registered emails
+          void sendEmail({ to: input.email, ...resetEmail(link) }).catch((err) =>
+            console.error('[Password Reset] Email not sent:', err instanceof Error ? err.message : err)
+          );
+        } else if (process.env.NODE_ENV !== 'production') {
+          console.log(`[Password Reset] BREVO_API_KEY is not set. Reset link for ${input.email}: ${link}`);
+        } else {
+          // Never log the link in production: logs must not grant access
+          console.warn('[Password Reset] BREVO_API_KEY is not set: reset email not sent');
+        }
 
         await audit({
           userId: user.id,

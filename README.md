@@ -74,6 +74,10 @@ Run the unit tests (security guards and collaborative-editing merge logic):
 npm test
 ```
 
+Every push to `main` and every pull request is checked by GitHub Actions (`.github/workflows/ci.yml`): typecheck, unit tests, migrations applied to a fresh database and compared with `schema.prisma`, and a production build.
+
+Prisma settings (schema path, migrations, seed command) live in `prisma.config.ts`, which also loads `.env` for the Prisma CLI.
+
 Open [http://localhost:3000](http://localhost:3000). The default seeded user is `demo@browseros.local` with password `password123` (if seeded).
 
 ---

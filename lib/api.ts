@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { ZodError } from 'zod';
 import { PermissionError } from '@/lib/rbac';
+import { VfsError } from '@/lib/vfs/errors';
 
 // ─── Standard API response shapes ────────────────────────────────────────────
 
@@ -46,6 +47,10 @@ export function serverError(message = 'Internal server error') {
 // ─── Centralized error handler ────────────────────────────────────────────────
 
 export function handleApiError(error: unknown): NextResponse {
+  if (error instanceof VfsError) {
+    return NextResponse.json({ ok: false, error: error.message }, { status: error.status });
+  }
+
   if (error instanceof ZodError) {
     return badRequest('Validation error', error.flatten().fieldErrors);
   }

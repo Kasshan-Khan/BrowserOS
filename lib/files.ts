@@ -28,6 +28,11 @@ export function decodeText(bytes: Uint8Array): string | null {
   }
 }
 
+/** Files the text editor cannot open: uploads, and other files sent in chats. */
+export function opensInViewer(node: { name: string; mimeType?: string | null; storageKey?: string | null }): boolean {
+  return Boolean(node.storageKey) || Boolean(node.mimeType && !isTextFile(node.name, node.mimeType));
+}
+
 // Types a browser can show without running anything. Everything else
 // (HTML, SVG, XML…) is served as a download: shown inline from this origin
 // it could run scripts with the viewer's session.
@@ -58,4 +63,11 @@ export function viewerKind(mimeType: string | null | undefined): 'image' | 'pdf'
 export function contentDisposition(kind: 'inline' | 'attachment', name: string): string {
   const ascii = name.replace(/[^\x20-\x7e]|["\\]/g, '_');
   return `${kind}; filename="${ascii}"; filename*=UTF-8''${encodeURIComponent(name)}`;
+}
+
+export function formatBytes(bytes: number): string {
+  if (bytes === 0) return '0 B';
+  const sizes = ['B', 'KB', 'MB', 'GB'];
+  const i = Math.min(sizes.length - 1, Math.floor(Math.log(bytes) / Math.log(1024)));
+  return `${parseFloat((bytes / 1024 ** i).toFixed(1))} ${sizes[i]}`;
 }

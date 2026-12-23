@@ -1,12 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSession } from '@/lib/auth/session';
-import { createNode } from '@/lib/vfs';
+import { createNode, nodeFor, writableFolder } from '@/lib/vfs';
+import { audienceOf, notifyNode } from '@/lib/vfs/notify';
+import { assertSpace } from '@/lib/vfs/quota';
 import { prisma } from '@/lib/db';
 import { audit } from '@/lib/audit';
-import { emitFsEvent, Events } from '@/lib/socket/server';
+import { Events } from '@/lib/socket/server';
 import { created, badRequest, unauthorized, handleApiError, getClientIp } from '@/lib/api';
 import { isStorageConfigured, putObject } from '@/lib/storage';
-import { MAX_UPLOAD_BYTES, MAX_TEXT_BYTES, DEFAULT_QUOTA_BYTES, isTextFile, decodeText } from '@/lib/files';
+import { MAX_UPLOAD_BYTES, MAX_TEXT_BYTES, isTextFile, decodeText } from '@/lib/files';
 
 const tooLarge = (error: string) => NextResponse.json({ ok: false, error }, { status: 413 });
 
@@ -39,7 +41,7 @@ export async function POST(request: NextRequest) {
     let node;
     if (text !== null) {
       node = await createNode({
-        name, type: 'FILE', ownerId: session.userId, parentId: parentId || undefined,
+        name, type: 'FILE', userId: session.userId, parentId: parentId || undefined,
         content: text, mimeType: file.type || 'text/plain',
       });
     } else {
@@ -49,18 +51,12 @@ export async function POST(request: NextRequest) {
           { status: 503 },
         );
       }
-      const quota = Number(process.env.UPLOAD_QUOTA_BYTES) || DEFAULT_QUOTA_BYTES;
-      // Deleted files still use storage (they can be restored), so they count
-      const used = await prisma.fsNode.aggregate({
-        where: { ownerId: session.userId, storageKey: { not: null } },
-        _sum: { size: true },
-      });
-      if ((used._sum.size ?? 0) + file.size > quota) {
-        return tooLarge(`Upload space is full (${Math.round(quota / 1024 / 1024)} MB per user)`);
-      }
+      // In a shared folder the file belongs to, and uses the space of, its owner
+      const ownerId = parentId ? (await writableFolder(session.userId, parentId)).ownerId : session.userId;
+      await assertSpace(ownerId, file.size, session.userId);
 
-      node = await createNode({ name, type: 'FILE', ownerId: session.userId, parentId: parentId || undefined, mimeType });
-      const key = `${session.userId}/${node.id}`;
+      node = await createNode({ name, type: 'FILE', userId: session.userId, parentId: parentId || undefined, mimeType });
+      const key = `${node.ownerId}/${node.id}`;
       try {
         await putObject(key, bytes, mimeType);
         node = await prisma.fsNode.update({ where: { id: node.id }, data: { storageKey: key, size: file.size } });
@@ -77,8 +73,8 @@ export async function POST(request: NextRequest) {
       metadata: { name: node.name, type: node.type, upload: true, size: node.size },
       ipAddress: getClientIp(request),
     });
-    emitFsEvent(session.userId, Events.FS_NODE_CREATED, { node });
-    return created({ node });
+    notifyNode(await audienceOf([node.id]), Events.FS_NODE_CREATED, node);
+    return created({ node: nodeFor(session.userId, node) });
   } catch (error) {
     return handleApiError(error);
   }

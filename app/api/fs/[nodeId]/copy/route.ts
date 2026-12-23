@@ -1,9 +1,10 @@
 import { NextRequest } from 'next/server';
 import { getSession } from '@/lib/auth/session';
-import { copyNode } from '@/lib/vfs';
+import { copyNode, nodeFor } from '@/lib/vfs';
+import { audienceOf, notifyNode } from '@/lib/vfs/notify';
 import { copyNodeSchema } from '@/lib/validations/fs';
 import { audit } from '@/lib/audit';
-import { emitFsEvent, Events } from '@/lib/socket/server';
+import { Events } from '@/lib/socket/server';
 import { created, unauthorized, handleApiError, getClientIp } from '@/lib/api';
 
 type Params = { params: Promise<{ nodeId: string }> };
@@ -27,9 +28,9 @@ export async function POST(request: NextRequest, { params }: Params) {
       ipAddress: getClientIp(request),
     });
 
-    emitFsEvent(session.userId, Events.FS_NODE_CREATED, { node });
+    notifyNode(await audienceOf([node.id]), Events.FS_NODE_CREATED, node);
 
-    return created({ node });
+    return created({ node: nodeFor(session.userId, node) });
   } catch (error) {
     return handleApiError(error);
   }

@@ -31,7 +31,7 @@ export const copyNodeSchema = z.object({
 
 export const grantPermissionSchema = z.object({
   userId: z.string().cuid(),
-  level: z.enum(['VIEWER', 'EDITOR', 'OWNER']),
+  level: z.enum(['VIEWER', 'EDITOR']),
 });
 
 export const searchSchema = z.object({

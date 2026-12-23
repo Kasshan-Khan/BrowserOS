@@ -17,6 +17,7 @@ const Messenger = lazy(() => import('@/components/apps/messenger/Messenger'));
 const CollabEditor = lazy(() => import('@/components/apps/collab-editor/CollabEditor'));
 const VideoCall = lazy(() => import('@/components/apps/video-call/VideoCall'));
 const AirDrop = lazy(() => import('@/components/apps/airdrop/AirDrop'));
+const Trash = lazy(() => import('@/components/apps/trash/Trash'));
 const FileViewer = lazy(() => import('@/components/apps/file-viewer/FileViewer'));
 
 export function registerBuiltinApps(): void {
@@ -153,6 +154,18 @@ export function registerBuiltinApps(): void {
     allowMultiple: false,
     component: AirDrop,
     categories: ['social', 'files', 'transfer', 'share'],
+  });
+
+  appRegistry.register({
+    id: 'trash',
+    name: 'Trash',
+    icon: '🗑️',
+    description: 'Restore deleted files, or delete them for good',
+    defaultSize: { width: 760, height: 520 },
+    minSize: { width: 420, height: 320 },
+    allowMultiple: false,
+    component: Trash,
+    categories: ['files', 'deleted', 'restore', 'recycle bin'],
   });
 
   appRegistry.register({

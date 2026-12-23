@@ -97,11 +97,14 @@ export async function copyObject(sourceKey: string, destinationKey: string): Pro
   if (!res.ok) await fail(res, 'copy');
 }
 
-export async function deleteObject(key: string): Promise<void> {
-  const res = await request(`/object/${encodeURIComponent(config().bucket)}`, {
-    method: 'DELETE',
-    headers: headers({ 'Content-Type': 'application/json' }),
-    body: JSON.stringify({ prefixes: [key] }),
-  });
-  if (!res.ok) await fail(res, 'delete');
+/** Deletes objects; ones that no longer exist are not an error. */
+export async function deleteObjects(keys: string[]): Promise<void> {
+  for (let i = 0; i < keys.length; i += 500) {
+    const res = await request(`/object/${encodeURIComponent(config().bucket)}`, {
+      method: 'DELETE',
+      headers: headers({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify({ prefixes: keys.slice(i, i + 500) }),
+    });
+    if (!res.ok) await fail(res, 'delete');
+  }
 }

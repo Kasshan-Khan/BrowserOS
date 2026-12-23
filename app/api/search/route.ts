@@ -38,7 +38,7 @@ export async function GET(request: NextRequest) {
           type: 'file',
           id: node.id,
           label: node.name,
-          description: node.path,
+          description: node.ownerId === session.userId ? node.path : 'Shared with you',
           icon: node.type === 'DIRECTORY' ? '📁' : '📄',
         });
       }

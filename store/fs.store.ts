@@ -16,6 +16,9 @@ export interface FsNodeClient {
   size: number;
   createdAt: string;
   updatedAt: string;
+  sharedCount?: number; // own items: how many people it is shared with
+  owner?: { id: string; username: string; displayName: string }; // items in Shared with me
+  access?: 'OWNER' | 'EDITOR' | 'VIEWER'; // items in Shared with me
 }
 
 interface FsState {

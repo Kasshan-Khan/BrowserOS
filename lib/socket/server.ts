@@ -43,6 +43,8 @@ export const Events = {
   FS_NODE_UPDATED: 'fs:node_updated',
   FS_NODE_DELETED: 'fs:node_deleted',
   FS_NODE_MOVED: 'fs:node_moved',
+  FS_SHARED: 'fs:shared', // someone shared an item with you
+  FS_SHARES_CHANGED: 'fs:shares_changed', // what is shared with you changed
 
   // Notifications
   NOTIFICATION: 'notification',

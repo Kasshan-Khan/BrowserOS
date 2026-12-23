@@ -1,10 +1,10 @@
 import { NextRequest } from 'next/server';
 import { getSession } from '@/lib/auth/session';
-import { createNode, listDirectory } from '@/lib/vfs';
+import { createNode, listDirectory, nodeFor } from '@/lib/vfs';
 import { createNodeSchema, searchSchema } from '@/lib/validations/fs';
 import { audit } from '@/lib/audit';
-import { emitFsEvent } from '@/lib/socket/server';
 import { Events } from '@/lib/socket/server';
+import { audienceOf, notifyNode } from '@/lib/vfs/notify';
 import { ok, created, unauthorized, handleApiError, getClientIp } from '@/lib/api';
 
 // GET /api/fs?parentId=xxx — List directory contents
@@ -25,8 +25,8 @@ export async function GET(request: NextRequest) {
     }
 
     const parentId = searchParams.get('parentId') ?? undefined;
-    const nodes = await listDirectory(session.userId, parentId);
-    return ok({ nodes });
+    const { nodes, access } = await listDirectory(session.userId, parentId);
+    return ok({ nodes, access });
   } catch (error) {
     return handleApiError(error);
   }
@@ -43,7 +43,7 @@ export async function POST(request: NextRequest) {
 
     const node = await createNode({
       ...input,
-      ownerId: session.userId,
+      userId: session.userId,
     });
 
     await audit({
@@ -54,10 +54,10 @@ export async function POST(request: NextRequest) {
       ipAddress: getClientIp(request),
     });
 
-    // Notify all connected devices of this user
-    emitFsEvent(session.userId, Events.FS_NODE_CREATED, { node });
+    // Notify all connected devices of everyone who can see it
+    notifyNode(await audienceOf([node.id]), Events.FS_NODE_CREATED, node);
 
-    return created({ node });
+    return created({ node: nodeFor(session.userId, node) });
   } catch (error) {
     return handleApiError(error);
   }

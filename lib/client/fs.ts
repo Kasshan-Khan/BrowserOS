@@ -3,7 +3,7 @@
 
 import type { DragEvent } from 'react';
 import { showToast } from '@/components/ui/Toast';
-import { MAX_UPLOAD_BYTES } from '@/lib/files';
+import { MAX_UPLOAD_BYTES, opensInViewer } from '@/lib/files';
 import type { WindowInstance } from '@/store/window.store';
 
 export interface NodeRef {
@@ -125,7 +125,10 @@ export function droppedNode(e: DragEvent): NodeRef | null {
   }
 }
 
-/** Moves a file or folder; shows the server's message if it is refused. */
+/**
+ * Moves a file or folder; shows the server's message if it is refused.
+ * Between two people's files it copies, like dragging to another drive.
+ */
 export async function moveNode(node: NodeRef, newParentId: string | null): Promise<boolean> {
   if (node.parentId === newParentId || node.id === newParentId) return false;
   try {
@@ -137,6 +140,7 @@ export async function moveNode(node: NodeRef, newParentId: string | null): Promi
     });
     if (!res.ok) {
       const body = await res.json().catch(() => null);
+      if (body?.code === 'DIFFERENT_OWNER') return await copyNode(node, newParentId);
       showToast({ type: 'error', message: body?.error ?? `Could not move "${node.name}"` });
       return false;
     }
@@ -144,6 +148,76 @@ export async function moveNode(node: NodeRef, newParentId: string | null): Promi
     return true;
   } catch {
     showToast({ type: 'error', message: `Could not move "${node.name}": no connection` });
+    return false;
+  }
+}
+
+async function copyNode(node: NodeRef, newParentId: string | null): Promise<boolean> {
+  const res = await fetch(`/api/fs/${node.id}/copy`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    credentials: 'include',
+    body: JSON.stringify({ newParentId, newName: node.name }),
+  });
+  if (!res.ok) {
+    const body = await res.json().catch(() => null);
+    showToast({ type: 'error', message: body?.error ?? `Could not copy "${node.name}"` });
+    return false;
+  }
+  notifyFsChanged();
+  showToast({ type: 'success', message: `Copied "${node.name}"` });
+  return true;
+}
+
+// ─── Trash ────────────────────────────────────────────────────────────────────
+
+/** Moves items to the Trash; the message offers to undo it. Returns the ids that were deleted. */
+export async function deleteNodes(nodes: Array<Pick<NodeRef, 'id' | 'name'>>, ownTrash = true): Promise<string[]> {
+  const deleted: typeof nodes = [];
+  for (const node of nodes) {
+    try {
+      const res = await fetch(`/api/fs/${node.id}`, { method: 'DELETE', credentials: 'include' });
+      if (res.ok) {
+        deleted.push(node);
+        continue;
+      }
+      const body = await res.json().catch(() => null);
+      showToast({ type: 'error', message: `"${node.name}": ${body?.error ?? 'could not be deleted'}` });
+    } catch {
+      showToast({ type: 'error', message: `"${node.name}": no connection` });
+    }
+  }
+  if (deleted.length > 0) {
+    notifyFsChanged();
+    const what = deleted.length === 1 ? `"${deleted[0].name}"` : `${deleted.length} items`;
+    showToast(ownTrash
+      ? {
+          type: 'info',
+          message: `Moved ${what} to the Trash`,
+          action: { label: 'Undo', onClick: () => { for (const node of deleted) void restoreNode(node, true); } },
+        }
+      : { type: 'info', message: `Moved ${what} to the owner's Trash` });
+  }
+  return deleted.map((n) => n.id);
+}
+
+/** Puts an item from the Trash back; says where it went when that is not where it was. */
+export async function restoreNode(node: Pick<NodeRef, 'id' | 'name'>, quiet = false): Promise<boolean> {
+  try {
+    const res = await fetch(`/api/fs/trash/${node.id}`, { method: 'POST', credentials: 'include' });
+    const body = await res.json().catch(() => null);
+    if (!res.ok) {
+      showToast({ type: 'error', message: body?.error ?? `Could not restore "${node.name}"` });
+      return false;
+    }
+    notifyFsChanged();
+    const { node: restored, relocated } = body.data;
+    if (relocated) showToast({ type: 'success', message: `Its folder is gone, so "${restored.name}" was restored to ${restored.path}`, duration: 6000 });
+    else if (restored.name !== node.name) showToast({ type: 'success', message: `Restored as "${restored.name}": the old name is taken`, duration: 6000 });
+    else if (!quiet) showToast({ type: 'success', message: `Restored "${restored.name}"` });
+    return true;
+  } catch {
+    showToast({ type: 'error', message: `Could not restore "${node.name}": no connection` });
     return false;
   }
 }
@@ -186,7 +260,7 @@ export function openNode(
   crumbsToNode: Crumb[] = [{ id: null, name: 'Home' }, { id: node.id, name: node.name }],
 ): void {
   const at = (n: number) => Math.round(Math.random() * 50 + n);
-  if (node.type === 'FILE' && node.storageKey) {
+  if (node.type === 'FILE' && opensInViewer(node)) {
     openWindow({
       instanceId: `file-viewer-${node.id}`,
       appId: 'file-viewer',

@@ -5,10 +5,21 @@ import type { AppWindowProps } from '@/registry/app-registry';
 import type { FsNodeClient } from '@/store/fs.store';
 import { useWindowStore } from '@/store/window.store';
 import {
-  type Crumb, onFsChanged, notifyFsChanged, openNode,
+  type Crumb, onFsChanged, notifyFsChanged, openNode, deleteNodes,
   startNodeDrag, isNodeDrag, isUploadDrag, handleDrop, uploadFiles, nodeIcon,
 } from '@/lib/client/fs';
+import { formatBytes } from '@/lib/files';
 import { showToast } from '@/components/ui/Toast';
+import { ConfirmDialog } from '@/components/ui/WindowDialog';
+import { useAuthStore } from '@/store/auth.store';
+import { ShareDialog } from './ShareDialog';
+
+// "Shared with me" looks like a folder at the top level, but its contents are
+// files and folders in other people's file systems
+const SHARED_ID = 'shared-with-me';
+const SHARED_NAME = 'Shared with me';
+
+type Access = 'OWNER' | 'EDITOR' | 'VIEWER';
 
 export default function FileExplorer({ instanceId, appState, onStateChange, onClose }: AppWindowProps) {
   const openWindow = useWindowStore((s) => s.openWindow);
@@ -29,6 +40,14 @@ export default function FileExplorer({ instanceId, appState, onStateChange, onCl
   const [renameValue, setRenameValue] = useState('');
   const [contextMenu, setContextMenu] = useState<{ x: number; y: number; nodeId: string | null } | null>(null);
   const [viewMode, setViewMode] = useState<'grid' | 'list'>('grid');
+  // What the user may do in the open folder
+  const [access, setAccess] = useState<Access>('OWNER');
+  const [folderGone, setFolderGone] = useState(false);
+  const [sharing, setSharing] = useState<FsNodeClient | null>(null);
+  const [removing, setRemoving] = useState<FsNodeClient | null>(null);
+  const userId = useAuthStore((s) => s.user?.id);
+  const inShared = currentId === SHARED_ID;
+  const canAdd = !inShared && !folderGone && access !== 'VIEWER';
 
   // Narrow windows: the path scrolls, keeping the open folder in view
   const crumbsRef = useRef<HTMLDivElement>(null);
@@ -43,11 +62,18 @@ export default function FileExplorer({ instanceId, appState, onStateChange, onCl
     const seq = ++loadSeq.current;
     if (!silent) setIsLoading(true);
     try {
-      const url = dirId ? `/api/fs?parentId=${dirId}` : '/api/fs';
+      const url = dirId === SHARED_ID ? '/api/fs/shared' : dirId ? `/api/fs?parentId=${dirId}` : '/api/fs';
       const res = await fetch(url, { credentials: 'include' });
       if (res.ok) {
         const { data } = await res.json();
-        if (seq === loadSeq.current) setNodes(data.nodes ?? []);
+        if (seq !== loadSeq.current) return;
+        setNodes(data.nodes ?? []);
+        setAccess(data.access ?? 'OWNER');
+        setFolderGone(false);
+      } else if ((res.status === 403 || res.status === 404) && seq === loadSeq.current) {
+        // Deleted, or no longer shared with the user
+        setNodes([]);
+        setFolderGone(true);
       }
     } catch (err) {
       console.error('Failed to load directory', err);
@@ -61,9 +87,11 @@ export default function FileExplorer({ instanceId, appState, onStateChange, onCl
     return onFsChanged(() => loadDirectory(currentId, true));
   }, [currentId, loadDirectory]);
 
-  function navigateTo(node: FsNodeClient) {
+  function navigateTo(node: Pick<FsNodeClient, 'id' | 'name' | 'type' | 'access'>) {
     if (node.type !== 'DIRECTORY') return;
     const next = [...breadcrumbs, { id: node.id, name: node.name }];
+    setFolderGone(false);
+    if (node.access) setAccess(node.access); // from Shared with me
     setCurrentId(node.id);
     setBreadcrumbs(next);
     onStateChange({ ...appState, currentDirId: node.id, breadcrumbs: next });
@@ -74,6 +102,7 @@ export default function FileExplorer({ instanceId, appState, onStateChange, onCl
     const crumb = breadcrumbs[index];
     const next = breadcrumbs.slice(0, index + 1);
     setBreadcrumbs(next);
+    setFolderGone(false);
     setCurrentId(crumb.id);
     onStateChange({ ...appState, currentDirId: crumb.id, breadcrumbs: next });
     setSelected(new Set());
@@ -104,12 +133,47 @@ export default function FileExplorer({ instanceId, appState, onStateChange, onCl
   }
 
   async function deleteSelected() {
-    for (const id of Array.from(selected)) {
-      await fetch(`/api/fs/${id}`, { method: 'DELETE', credentials: 'include' });
-    }
-    setNodes((prev) => prev.filter((n) => !selected.has(n.id)));
+    const deleted = await deleteNodes(nodes.filter((n) => selected.has(n.id)), access === 'OWNER');
+    setNodes((prev) => prev.filter((n) => !deleted.includes(n.id)));
     setSelected(new Set());
-    notifyFsChanged();
+  }
+
+  /** Takes something others shared off the user's list. */
+  async function removeShared(node: FsNodeClient) {
+    try {
+      const res = await fetch(`/api/fs/${node.id}/permissions?userId=${userId}`, { method: 'DELETE', credentials: 'include' });
+      if (!res.ok) {
+        const body = await res.json().catch(() => null);
+        showToast({ type: 'error', message: body?.error ?? 'Could not remove it' });
+      }
+      setSelected(new Set());
+      notifyFsChanged();
+    } catch {
+      showToast({ type: 'error', message: 'Could not remove it: no connection' });
+    }
+  }
+
+  function open(node: FsNodeClient) {
+    if (node.type === 'DIRECTORY') navigateTo(node);
+    else openNode(openWindow, node);
+  }
+
+  function showMenu(e: React.MouseEvent, node: FsNodeClient) {
+    e.preventDefault();
+    e.stopPropagation();
+    setContextMenu({ x: Math.min(e.clientX, window.innerWidth - 220), y: Math.min(e.clientY, window.innerHeight - 170), nodeId: node.id });
+    setSelected(new Set([node.id]));
+  }
+
+  /** What can be done with an item, for the context menu and the toolbar. */
+  function actionsFor(node: FsNodeClient) {
+    const level = inShared ? node.access : access;
+    return {
+      share: !inShared && level === 'OWNER',
+      rename: level !== 'VIEWER',
+      remove: canAdd, // deleting changes the folder it is in
+      removeShared: inShared,
+    };
   }
 
   async function commitRename(id: string) {
@@ -126,7 +190,7 @@ export default function FileExplorer({ instanceId, appState, onStateChange, onCl
       });
       if (res.ok) {
         const { data } = await res.json();
-        setNodes((prev) => prev.map((n) => (n.id === id ? data.node : n)));
+        setNodes((prev) => prev.map((n) => (n.id === id ? { ...n, ...data.node } : n)));
         notifyFsChanged();
       } else {
         const body = await res.json().catch(() => null);
@@ -155,9 +219,16 @@ export default function FileExplorer({ instanceId, appState, onStateChange, onCl
         e.preventDefault();
         e.stopPropagation();
         setDropTarget(null);
-        handleDrop(e, targetId);
+        if (targetId !== SHARED_ID) handleDrop(e, targetId);
       },
     };
+  }
+
+  /** Without this the browser would leave the app to open a file that is dropped here. */
+  function refuseUpload(e: React.DragEvent) {
+    if (!isUploadDrag(e)) return;
+    e.preventDefault();
+    e.dataTransfer.dropEffect = 'none';
   }
 
   function itemDragProps(node: FsNodeClient) {
@@ -173,10 +244,12 @@ export default function FileExplorer({ instanceId, appState, onStateChange, onCl
     if (a.type !== b.type) return a.type === 'DIRECTORY' ? -1 : 1;
     return a.name.localeCompare(b.name);
   });
+  const menuNode = contextMenu && nodes.find((n) => n.id === contextMenu.nodeId);
+  const onlySelected = selected.size === 1 ? nodes.find((n) => selected.has(n.id)) : undefined;
 
   return (
     <div
-      className="flex flex-col h-full"
+      className="relative flex flex-col h-full"
       style={{ background: '#1e1e2e', color: '#cdd6f4' }}
       onClick={() => { setContextMenu(null); setSelected(new Set()); }}
     >
@@ -199,7 +272,7 @@ export default function FileExplorer({ instanceId, appState, onStateChange, onCl
               {i > 0 && <span style={{ color: '#6c7086' }}>/</span>}
               <button
                 onClick={() => navigateToBreadcrumb(i)}
-                {...(i < breadcrumbs.length - 1 ? dropProps(`crumb-${i}`, crumb.id) : {})}
+                {...(i < breadcrumbs.length - 1 && crumb.id !== SHARED_ID ? dropProps(`crumb-${i}`, crumb.id) : {})}
                 className="text-sm hover:underline truncate max-w-[120px] rounded px-1"
                 style={{
                   color: i === breadcrumbs.length - 1 ? '#cdd6f4' : '#89b4fa',
@@ -212,6 +285,10 @@ export default function FileExplorer({ instanceId, appState, onStateChange, onCl
           ))}
         </div>
 
+        {!canAdd && !folderGone && !inShared && (
+          <span className="px-2 py-0.5 rounded text-xs flex-shrink-0" style={{ background: 'rgba(249,226,175,0.15)', color: '#f9e2af' }}>View only</span>
+        )}
+        {canAdd && <>
         <button onClick={() => createNew('DIRECTORY')} className="px-2 py-1 rounded text-xs hover:bg-white/10" title="New Folder">📁+</button>
         <button onClick={() => createNew('FILE')} className="px-2 py-1 rounded text-xs hover:bg-white/10" title="New File">📄+</button>
         <label className="px-2 py-1 rounded text-xs hover:bg-white/10 cursor-pointer" title="Upload files">
@@ -228,8 +305,15 @@ export default function FileExplorer({ instanceId, appState, onStateChange, onCl
             }}
           />
         </label>
-        {selected.size > 0 && (
-          <button onClick={deleteSelected} className="px-2 py-1 rounded text-xs hover:bg-red-500/20" style={{ color: '#f38ba8' }} title="Delete">🗑</button>
+        </>}
+        {onlySelected && actionsFor(onlySelected).share && (
+          <button onClick={(e) => { e.stopPropagation(); setSharing(onlySelected); }} className="px-2 py-1 rounded text-xs hover:bg-white/10" title="Share">👥</button>
+        )}
+        {onlySelected && inShared && (
+          <button onClick={(e) => { e.stopPropagation(); setRemoving(onlySelected); }} className="px-2 py-1 rounded text-xs hover:bg-red-500/20" style={{ color: '#f38ba8' }} title="Remove from list">✕</button>
+        )}
+        {selected.size > 0 && canAdd && (
+          <button onClick={(e) => { e.stopPropagation(); deleteSelected(); }} className="px-2 py-1 rounded text-xs hover:bg-red-500/20" style={{ color: '#f38ba8' }} title="Delete">🗑</button>
         )}
         <button onClick={() => setViewMode(viewMode === 'grid' ? 'list' : 'grid')} className="px-2 py-1 rounded text-xs hover:bg-white/10">
           {viewMode === 'grid' ? '≡' : '⊞'}
@@ -240,18 +324,31 @@ export default function FileExplorer({ instanceId, appState, onStateChange, onCl
       {/* File grid/list */}
       <div
         className="flex-1 overflow-auto p-3"
-        {...dropProps('here', currentId)}
+        {...(canAdd ? dropProps('here', currentId) : { onDragOver: refuseUpload })}
         style={{ outline: dropTarget === 'here' ? '2px dashed rgba(137,180,250,0.5)' : 'none', outlineOffset: -6 }}
       >
         {isLoading ? (
           <div className="flex items-center justify-center h-full" style={{ color: '#6c7086' }}>Loading…</div>
-        ) : sortedNodes.length === 0 ? (
-          <div className="flex flex-col items-center justify-center h-full gap-2" style={{ color: '#6c7086' }}>
-            <span className="text-4xl">📭</span>
-            <p className="text-sm">This folder is empty</p>
+        ) : sortedNodes.length === 0 && currentId !== null ? (
+          <div className="flex flex-col items-center justify-center h-full gap-2 text-center" style={{ color: '#6c7086' }}>
+            <span className="text-4xl">{folderGone ? '🚫' : inShared ? '👥' : '📭'}</span>
+            <p className="text-sm">
+              {folderGone ? 'This folder was deleted or is no longer shared with you'
+                : inShared ? 'Files that friends share with you appear here'
+                : 'This folder is empty'}
+            </p>
           </div>
         ) : viewMode === 'grid' ? (
           <div className="grid gap-2" style={{ gridTemplateColumns: 'repeat(auto-fill, minmax(90px, 1fr))' }}>
+            {currentId === null && (
+              <div
+                className="flex flex-col items-center gap-1 p-2 rounded-lg cursor-default"
+                onDoubleClick={() => navigateTo({ id: SHARED_ID, name: SHARED_NAME, type: 'DIRECTORY' })}
+              >
+                <span className="text-3xl">👥</span>
+                <span className="text-xs text-center leading-tight" style={{ color: '#cdd6f4', maxWidth: 80 }}>{SHARED_NAME}</span>
+              </div>
+            )}
             {sortedNodes.map((node) => (
               <FileGridItem
                 key={node.id}
@@ -266,18 +363,22 @@ export default function FileExplorer({ instanceId, appState, onStateChange, onCl
                   e.stopPropagation();
                   setSelected(e.ctrlKey || e.metaKey ? new Set([...Array.from(selected), node.id]) : new Set([node.id]));
                 }}
-                onDoubleClick={() => (node.type === 'DIRECTORY' ? navigateTo(node) : openNode(openWindow, node))}
-                onContextMenu={(e) => {
-                  e.preventDefault();
-                  e.stopPropagation();
-                  setContextMenu({ x: e.clientX, y: e.clientY, nodeId: node.id });
-                  setSelected(new Set([node.id]));
-                }}
+                onDoubleClick={() => open(node)}
+                onContextMenu={(e) => showMenu(e, node)}
               />
             ))}
           </div>
         ) : (
           <div className="space-y-0.5">
+            {currentId === null && (
+              <div
+                className="flex items-center gap-3 px-2 py-1.5 rounded-lg cursor-default text-sm"
+                onDoubleClick={() => navigateTo({ id: SHARED_ID, name: SHARED_NAME, type: 'DIRECTORY' })}
+              >
+                <span>👥</span>
+                <span className="flex-1 truncate" style={{ color: '#cdd6f4' }}>{SHARED_NAME}</span>
+              </div>
+            )}
             {sortedNodes.map((node) => (
               <FileListItem
                 key={node.id}
@@ -288,7 +389,8 @@ export default function FileExplorer({ instanceId, appState, onStateChange, onCl
                   e.stopPropagation();
                   setSelected(e.ctrlKey || e.metaKey ? new Set([...Array.from(selected), node.id]) : new Set([node.id]));
                 }}
-                onDoubleClick={() => (node.type === 'DIRECTORY' ? navigateTo(node) : openNode(openWindow, node))}
+                onDoubleClick={() => open(node)}
+                onContextMenu={(e) => showMenu(e, node)}
               />
             ))}
           </div>
@@ -304,7 +406,7 @@ export default function FileExplorer({ instanceId, appState, onStateChange, onCl
       </div>
 
       {/* Context menu */}
-      {contextMenu && (
+      {contextMenu && menuNode && (
         <div
           className="fixed z-50 py-1 rounded-xl text-sm"
           style={{
@@ -316,9 +418,31 @@ export default function FileExplorer({ instanceId, appState, onStateChange, onCl
           }}
           onClick={(e) => e.stopPropagation()}
         >
-          <CtxMenuItem label="Rename" onClick={() => { setRenaming(contextMenu.nodeId!); const n = nodes.find(x => x.id === contextMenu.nodeId); if (n) setRenameValue(n.name); setContextMenu(null); }} />
-          <CtxMenuItem label="Delete" danger onClick={() => { deleteSelected(); setContextMenu(null); }} />
+          <CtxMenuItem label="Open" onClick={() => { setContextMenu(null); open(menuNode); }} />
+          {actionsFor(menuNode).share && (
+            <CtxMenuItem label="Share…" onClick={() => { setContextMenu(null); setSharing(menuNode); }} />
+          )}
+          {actionsFor(menuNode).rename && (
+            <CtxMenuItem label="Rename" onClick={() => { setRenaming(menuNode.id); setRenameValue(menuNode.name); setViewMode('grid'); setContextMenu(null); }} />
+          )}
+          {actionsFor(menuNode).remove && (
+            <CtxMenuItem label="Delete" danger onClick={() => { deleteSelected(); setContextMenu(null); }} />
+          )}
+          {actionsFor(menuNode).removeShared && (
+            <CtxMenuItem label="Remove from list" danger onClick={() => { setContextMenu(null); setRemoving(menuNode); }} />
+          )}
         </div>
+      )}
+
+      {sharing && <ShareDialog node={sharing} onClose={() => setSharing(null)} />}
+      {removing && (
+        <ConfirmDialog
+          title={`Remove "${removing.name}"?`}
+          message={`You will no longer have access to it. ${removing.owner?.displayName ?? 'The owner'} keeps the original and can share it again.`}
+          confirmLabel="Remove"
+          onConfirm={() => removeShared(removing)}
+          onClose={() => setRemoving(null)}
+        />
       )}
     </div>
   );
@@ -368,11 +492,24 @@ function FileGridItem({ node, isSelected, isRenaming, renameValue, onRenameChang
           {node.name}
         </span>
       )}
+      <ShareNote node={node} center />
     </div>
   );
 }
 
-function FileListItem({ node, isSelected, onClick, onDoubleClick, isDropTarget, ...drag }: {
+/** Whose file it is, or that others can see it. */
+function ShareNote({ node, center }: { node: FsNodeClient; center?: boolean }) {
+  const text = node.owner ? `${node.owner.displayName}${node.access === 'EDITOR' ? '' : ' · view only'}`
+    : node.sharedCount ? 'Shared' : null;
+  if (!text) return null;
+  return (
+    <span className={`text-[10px] leading-tight truncate ${center ? 'text-center max-w-[86px]' : 'flex-shrink-0 max-w-[160px]'}`} style={{ color: '#89b4fa' }} title={text}>
+      {text}
+    </span>
+  );
+}
+
+function FileListItem({ node, isSelected, onClick, onDoubleClick, onContextMenu, isDropTarget, ...drag }: {
   node: FsNodeClient;
   draggable: boolean;
   onDragStart: (e: React.DragEvent) => void;
@@ -384,6 +521,7 @@ function FileListItem({ node, isSelected, onClick, onDoubleClick, isDropTarget, 
   isSelected: boolean;
   onClick: (e: React.MouseEvent) => void;
   onDoubleClick: () => void;
+  onContextMenu: (e: React.MouseEvent) => void;
 }) {
   return (
     <div
@@ -392,9 +530,11 @@ function FileListItem({ node, isSelected, onClick, onDoubleClick, isDropTarget, 
       style={{ background: isDropTarget ? 'rgba(137,180,250,0.35)' : isSelected ? 'rgba(137,180,250,0.15)' : 'transparent' }}
       onClick={onClick}
       onDoubleClick={onDoubleClick}
+      onContextMenu={onContextMenu}
     >
       <span>{nodeIcon(node)}</span>
       <span className="flex-1 truncate" style={{ color: '#cdd6f4' }}>{node.name}</span>
+      <ShareNote node={node} />
       <span className="text-xs" style={{ color: '#6c7086' }}>
         {node.type === 'FILE' ? formatBytes(node.size) : ''}
       </span>
@@ -412,12 +552,4 @@ function CtxMenuItem({ label, onClick, danger }: { label: string; onClick: () =>
       {label}
     </button>
   );
-}
-
-function formatBytes(bytes: number) {
-  if (bytes === 0) return '0 B';
-  const k = 1024;
-  const sizes = ['B', 'KB', 'MB', 'GB'];
-  const i = Math.floor(Math.log(bytes) / Math.log(k));
-  return `${parseFloat((bytes / Math.pow(k, i)).toFixed(1))} ${sizes[i]}`;
 }

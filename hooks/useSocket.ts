@@ -2,6 +2,7 @@
 
 import { useEffect, useRef } from 'react';
 import { notifyFsChanged } from '@/lib/client/fs';
+import { showToast } from '@/components/ui/Toast';
 import { io, type Socket } from 'socket.io-client';
 import { useDesktopStore } from '@/store/desktop.store';
 import { useFsStore } from '@/store/fs.store';
@@ -124,6 +125,13 @@ function registerGlobalHandlers(socket: Socket): void {
     if (node?.id) useFsStore.getState().updateNode(node.id, node);
     notifyFsChanged();
   });
+
+  // Sharing
+  socket.on('fs:shared', ({ name, from }: { name: string; from: string }) => {
+    showToast({ type: 'info', message: `${from} shared "${name}" with you. It is in File Explorer, under Shared with me`, duration: 7000 });
+    notifyFsChanged();
+  });
+  socket.on('fs:shares_changed', () => notifyFsChanged());
 
   // Collab invites
   socket.on('collab:invite', (inviteData: any) => {

@@ -2,6 +2,7 @@ import './env';
 import { createServer } from 'http';
 import next from 'next';
 import { initSocketIO } from './lib/socket/server';
+import { scheduleTrashCleanup } from './lib/vfs/cleanup';
 import { CLIENT_IP_HEADER, clientIpFrom, isPrivateAddress } from './lib/client-ip';
 
 const dev = process.env.NODE_ENV !== 'production';
@@ -48,6 +49,7 @@ app.prepare().then(() => {
     }
 
     console.log(`> Socket.IO attached`);
+    scheduleTrashCleanup();
   });
 }).catch((err) => {
   console.error(err);

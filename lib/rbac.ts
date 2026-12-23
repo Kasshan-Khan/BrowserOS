@@ -35,23 +35,32 @@ export function canManagePermissions(level: PermissionLevel): boolean {
 // ─── Get effective permission for a user on a node ───────────────────────────
 
 import { prisma } from '@/lib/db';
+import { levelFromChain, type AccessLink } from '@/lib/vfs/access';
 
+/**
+ * The node, then the folders above it up to the top, each with its owner and
+ * the level it grants this user. Empty when the node does not exist.
+ */
+export async function accessChain(userId: string, nodeId: string): Promise<AccessLink[]> {
+  return prisma.$queryRaw<AccessLink[]>`
+    WITH RECURSIVE up AS (
+      SELECT id, "parentId", "ownerId", 0 AS depth FROM fs_nodes WHERE id = ${nodeId}
+      UNION ALL
+      SELECT p.id, p."parentId", p."ownerId", up.depth + 1
+      FROM fs_nodes p JOIN up ON p.id = up."parentId"
+      WHERE up.depth < 200
+    )
+    SELECT up.id, up."ownerId", perm.level::text AS level
+    FROM up LEFT JOIN fs_permissions perm ON perm."nodeId" = up.id AND perm."userId" = ${userId}
+    ORDER BY up.depth`;
+}
+
+/** Owners have OWNER; others get what was shared with them, on the node or a folder above it. */
 export async function getEffectivePermission(
   userId: string,
   nodeId: string
 ): Promise<PermissionLevel | null> {
-  // If the user physically owns the file, implicitly grant OWNER level
-  // even if the FsPermission join table record is missing.
-  const node = await prisma.fsNode.findUnique({
-    where: { id: nodeId },
-    select: { ownerId: true },
-  });
-  if (node?.ownerId === userId) return 'OWNER';
-
-  const perm = await prisma.fsPermission.findUnique({
-    where: { nodeId_userId: { nodeId, userId } },
-  });
-  return perm?.level ?? null;
+  return levelFromChain(userId, await accessChain(userId, nodeId));
 }
 
 // ─── Assert permission (throws on failure) ────────────────────────────────────
@@ -64,15 +73,13 @@ export async function assertPermission(
   const level = await getEffectivePermission(userId, nodeId);
 
   if (!level || !hasPermission(level, required)) {
-    throw new PermissionError(
-      `User does not have ${required} permission on node ${nodeId}`
-    );
+    throw new PermissionError();
   }
 }
 
 export class PermissionError extends Error {
   readonly code = 'PERMISSION_DENIED';
-  constructor(message: string) {
+  constructor(message = 'You do not have permission to do that') {
     super(message);
     this.name = 'PermissionError';
   }

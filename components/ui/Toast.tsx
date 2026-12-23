@@ -7,6 +7,7 @@ export interface ToastData {
   message: string;
   type: 'info' | 'success' | 'error' | 'warning';
   duration?: number;
+  action?: { label: string; onClick: () => void };
 }
 
 // Simple global toast event bus
@@ -25,7 +26,7 @@ export function ToastContainer() {
       setToasts((prev) => [...prev, toast]);
       setTimeout(() => {
         setToasts((prev) => prev.filter((t) => t.id !== toast.id));
-      }, toast.duration ?? 3000);
+      }, toast.duration ?? (toast.action ? 8000 : 3000));
     }
 
     listeners.push(handler);
@@ -63,7 +64,19 @@ export function ToastContainer() {
             role="alert"
           >
             <span>{style.icon}</span>
-            <span>{toast.message}</span>
+            <span className="min-w-0 break-words">{toast.message}</span>
+            {toast.action && (
+              <button
+                onClick={() => {
+                  toast.action!.onClick();
+                  setToasts((prev) => prev.filter((t) => t.id !== toast.id));
+                }}
+                className="flex-shrink-0 px-2 py-0.5 rounded text-xs font-semibold hover:bg-white/10"
+                style={{ color: '#89b4fa' }}
+              >
+                {toast.action.label}
+              </button>
+            )}
           </div>
         );
       })}

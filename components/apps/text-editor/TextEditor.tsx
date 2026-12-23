@@ -2,6 +2,7 @@
 
 import { useState, useEffect, useRef, useCallback } from 'react';
 import type { AppWindowProps } from '@/registry/app-registry';
+import { notifyFsChanged, onFsChanged } from '@/lib/client/fs';
 
 export default function TextEditor({ instanceId, appState, onStateChange, onClose }: AppWindowProps) {
   const [content, setContent] = useState((appState.content as string) ?? '');
@@ -10,21 +11,38 @@ export default function TextEditor({ instanceId, appState, onStateChange, onClos
   const [isDirty, setIsDirty] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [saveMessage, setSaveMessage] = useState('');
+  const [saveError, setSaveError] = useState('');
+  // Why the file cannot be edited: shared as view only, or gone
+  const [locked, setLocked] = useState<'view-only' | 'gone' | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
-  // Load file if fileId is provided
+  // Edits made, and how many of them are saved. Text from the server is only
+  // shown while there is nothing unsaved it could overwrite.
+  const edits = useRef(0);
+  const savedEdits = useRef(0);
+
+  // Load the file, and again when it changes elsewhere (another device, or
+  // someone it is shared with)
   useEffect(() => {
-    if (fileId) {
-      fetch(`/api/fs/${fileId}`, { credentials: 'include' })
-        .then((r) => r.json())
-        .then(({ data }) => {
-          if (data?.node) {
-            setContent(data.node.content ?? '');
-            setFileName(data.node.name);
-          }
-        })
-        .catch(() => {});
-    }
+    if (!fileId) return;
+    let closed = false;
+    const load = async () => {
+      const at = edits.current;
+      try {
+        const res = await fetch(`/api/fs/${fileId}`, { credentials: 'include' });
+        if (closed) return;
+        if (res.status === 403 || res.status === 404) return setLocked('gone');
+        if (!res.ok) return;
+        const { data } = await res.json();
+        if (closed) return;
+        setLocked(data.access === 'VIEWER' ? 'view-only' : null);
+        setFileName(data.node.name);
+        if (edits.current === at && savedEdits.current === at) setContent(data.node.content ?? '');
+      } catch { /* offline: keep what is shown */ }
+    };
+    load();
+    const stop = onFsChanged(load);
+    return () => { closed = true; stop(); };
   }, [fileId]);
 
   // Auto-save debounce
@@ -32,6 +50,7 @@ export default function TextEditor({ instanceId, appState, onStateChange, onClos
 
   const save = useCallback(async (contentToSave: string) => {
     if (!fileId) return;
+    const at = edits.current;
     setIsSaving(true);
     try {
       const res = await fetch(`/api/fs/${fileId}`, {
@@ -41,18 +60,24 @@ export default function TextEditor({ instanceId, appState, onStateChange, onClos
         body: JSON.stringify({ content: contentToSave }),
       });
       if (res.ok) {
-        setIsDirty(false);
+        savedEdits.current = Math.max(savedEdits.current, at);
+        setIsDirty(edits.current !== at);
+        setSaveError('');
         setSaveMessage('Saved');
         setTimeout(() => setSaveMessage(''), 2000);
+      } else {
+        const body = await res.json().catch(() => null);
+        setSaveError(`Not saved: ${body?.error ?? 'try again'}`);
       }
     } catch {
-      setSaveMessage('Save failed');
+      setSaveError('Not saved: no connection');
     } finally {
       setIsSaving(false);
     }
   }, [fileId]);
 
   function handleChange(value: string) {
+    edits.current++;
     setContent(value);
     setIsDirty(true);
     onStateChange({ ...appState, content: value, fileId, fileName });
@@ -83,15 +108,21 @@ export default function TextEditor({ instanceId, appState, onStateChange, onClos
       });
       if (res.ok) {
         const { data } = await res.json();
+        savedEdits.current = edits.current;
         setFileId(data.node.id);
         setFileName(data.node.name);
         setIsDirty(false);
+        setSaveError('');
+        notifyFsChanged();
         onStateChange({ ...appState, fileId: data.node.id, fileName: data.node.name, content });
         setSaveMessage('Saved');
         setTimeout(() => setSaveMessage(''), 2000);
+      } else {
+        const body = await res.json().catch(() => null);
+        setSaveError(`Not saved: ${body?.error ?? 'try again'}`);
       }
     } catch {
-      setSaveMessage('Save failed');
+      setSaveError('Not saved: no connection');
     } finally {
       setIsSaving(false);
     }
@@ -101,6 +132,7 @@ export default function TextEditor({ instanceId, appState, onStateChange, onClos
   function handleKeyDown(e: React.KeyboardEvent) {
     if ((e.ctrlKey || e.metaKey) && e.key === 's') {
       e.preventDefault();
+      if (locked) return;
       if (fileId) save(content);
       else handleSaveAs();
     }
@@ -119,13 +151,21 @@ export default function TextEditor({ instanceId, appState, onStateChange, onClos
         <span className="text-sm font-medium truncate max-w-[200px]" style={{ color: isDirty ? '#f9e2af' : '#cdd6f4' }}>
           {fileName}{isDirty ? ' •' : ''}
         </span>
+        {locked && (
+          <span className="px-2 py-0.5 rounded text-xs truncate" style={{ background: 'rgba(249,226,175,0.15)', color: '#f9e2af' }}>
+            {locked === 'view-only' ? 'View only' : 'This file was deleted or is no longer shared with you'}
+          </span>
+        )}
         <div className="flex-1" />
-        {saveMessage && (
+        {saveError && !locked && (
+          <span className="text-xs truncate" role="alert" style={{ color: '#f38ba8' }} title={saveError}>{saveError}</span>
+        )}
+        {saveMessage && !saveError && (
           <span className="text-xs" style={{ color: '#a6e3a1' }}>{saveMessage}</span>
         )}
         <button
           onClick={fileId ? () => save(content) : handleSaveAs}
-          disabled={isSaving || (!isDirty && !!fileId)}
+          disabled={isSaving || locked !== null || (!isDirty && !!fileId)}
           className="px-2.5 py-1 rounded text-xs font-medium disabled:opacity-40 hover:bg-white/10 transition-colors"
           style={{ color: '#89b4fa' }}
           title="Save (Ctrl+S)"
@@ -158,6 +198,7 @@ export default function TextEditor({ instanceId, appState, onStateChange, onClos
         <textarea
           ref={textareaRef}
           value={content}
+          readOnly={locked !== null}
           onChange={(e) => handleChange(e.target.value)}
           onKeyDown={handleKeyDown}
           className="flex-1 resize-none outline-none p-3 font-mono text-sm leading-6"

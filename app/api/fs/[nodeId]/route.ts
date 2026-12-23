@@ -1,24 +1,22 @@
 import { NextRequest } from 'next/server';
 import { getSession } from '@/lib/auth/session';
-import { readFile, writeFile, renameNode, deleteNode } from '@/lib/vfs';
+import { readFile, writeFile, renameNode, deleteNode, nodeFor } from '@/lib/vfs';
+import { audienceOf, notifyFs, notifyNode } from '@/lib/vfs/notify';
 import { updateNodeSchema } from '@/lib/validations/fs';
 import { audit } from '@/lib/audit';
-import { emitFsEvent, Events } from '@/lib/socket/server';
-import { ok, noContent, unauthorized, notFound, handleApiError, getClientIp } from '@/lib/api';
+import { Events } from '@/lib/socket/server';
+import { ok, badRequest, noContent, unauthorized, handleApiError, getClientIp } from '@/lib/api';
 
 type Params = { params: Promise<{ nodeId: string }> };
 
-// GET /api/fs/:nodeId — Read node
+// GET /api/fs/:nodeId — Read node; access is the user's level on it
 export async function GET(request: NextRequest, { params }: Params) {
   const session = await getSession();
   if (!session) return unauthorized();
 
   try {
     const { nodeId } = await params;
-    const node = await readFile(session.userId, nodeId);
-    if (!node) return notFound();
-
-    return ok({ node });
+    return ok(await readFile(session.userId, nodeId));
   } catch (error) {
     return handleApiError(error);
   }
@@ -57,22 +55,23 @@ export async function PATCH(request: NextRequest, { params }: Params) {
       });
     }
 
-    emitFsEvent(session.userId, Events.FS_NODE_UPDATED, { node });
+    if (!node) return badRequest('Nothing to change');
+    notifyNode(await audienceOf([nodeId]), Events.FS_NODE_UPDATED, node);
 
-    return ok({ node });
+    return ok({ node: nodeFor(session.userId, node) });
   } catch (error) {
     return handleApiError(error);
   }
 }
 
-// DELETE /api/fs/:nodeId — Soft delete
+// DELETE /api/fs/:nodeId — Move to the Trash of its owner
 export async function DELETE(request: NextRequest, { params }: Params) {
   const session = await getSession();
   if (!session) return unauthorized();
 
   try {
     const { nodeId } = await params;
-    await deleteNode(session.userId, nodeId);
+    const ids = await deleteNode(session.userId, nodeId);
 
     await audit({
       userId: session.userId,
@@ -81,7 +80,7 @@ export async function DELETE(request: NextRequest, { params }: Params) {
       ipAddress: getClientIp(request),
     });
 
-    emitFsEvent(session.userId, Events.FS_NODE_DELETED, { nodeId });
+    notifyFs(await audienceOf(ids), Events.FS_NODE_DELETED, { nodeId });
 
     return noContent();
   } catch (error) {

@@ -192,7 +192,16 @@ export function planRepair(nodes: RepairNode[], deletes: DeleteRecord[]): Repair
 
 /** "notes.txt" → "notes (restored).txt", then "notes (restored 2).txt" */
 export function restoredName(name: string, attempt: number): string {
-  const suffix = attempt === 1 ? ' (restored)' : ` (restored ${attempt})`;
+  return withSuffix(name, attempt === 1 ? ' (restored)' : ` (restored ${attempt})`);
+}
+
+/** "photo.png" -> "photo (2).png" */
+export function numberedName(name: string, n: number): string {
+  return withSuffix(name, ` (${n})`);
+}
+
+/** Adds text to a name, before its extension. */
+function withSuffix(name: string, suffix: string): string {
   const dot = name.lastIndexOf('.');
   return dot > 0 ? `${name.slice(0, dot)}${suffix}${name.slice(dot)}` : `${name}${suffix}`;
 }

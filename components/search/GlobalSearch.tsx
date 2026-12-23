@@ -3,6 +3,8 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { appRegistry } from '@/registry/app-registry';
 import { useWindowStore } from '@/store/window.store';
+import { nodeIcon, openNode } from '@/lib/client/fs';
+import { useAuthStore } from '@/store/auth.store';
 import { v4 as uuidv4 } from 'uuid';
 
 interface SearchResult {
@@ -98,21 +100,10 @@ export function GlobalSearch() {
               type: 'file',
               id: node.id,
               label: node.name,
-              description: node.path,
-              icon: node.type === 'DIRECTORY' ? '📁' : '📄',
+              description: node.ownerId === useAuthStore.getState().user?.id ? node.path : 'Shared with you',
+              icon: nodeIcon(node),
               action: () => {
-                openWindow({
-                  instanceId: uuidv4(),
-                  appId: 'file-explorer',
-                  title: 'File Explorer',
-                  x: 120,
-                  y: 80,
-                  width: 900,
-                  height: 600,
-                  isMinimized: false,
-                  isMaximized: false,
-                  appState: { openNodeId: node.id },
-                });
+                openNode(openWindow, node);
                 setIsOpen(false);
               },
             });

@@ -1,9 +1,10 @@
 import { NextRequest } from 'next/server';
 import { getSession } from '@/lib/auth/session';
-import { moveNode } from '@/lib/vfs';
+import { moveNode, nodeFor } from '@/lib/vfs';
+import { audienceOf, notifyFs, notifyNode } from '@/lib/vfs/notify';
 import { moveNodeSchema } from '@/lib/validations/fs';
 import { audit } from '@/lib/audit';
-import { emitFsEvent, Events } from '@/lib/socket/server';
+import { Events } from '@/lib/socket/server';
 import { ok, unauthorized, handleApiError, getClientIp } from '@/lib/api';
 
 type Params = { params: Promise<{ nodeId: string }> };
@@ -17,6 +18,7 @@ export async function POST(request: NextRequest, { params }: Params) {
     const body = await request.json();
     const input = moveNodeSchema.parse(body);
 
+    const before = await audienceOf([nodeId]); // people who see it in the old folder
     const node = await moveNode(session.userId, nodeId, input.newParentId);
 
     await audit({
@@ -27,9 +29,11 @@ export async function POST(request: NextRequest, { params }: Params) {
       ipAddress: getClientIp(request),
     });
 
-    emitFsEvent(session.userId, Events.FS_NODE_MOVED, { node });
+    const after = await audienceOf([nodeId]);
+    notifyNode(after, Events.FS_NODE_MOVED, node);
+    notifyFs(before.filter((id) => !after.includes(id)), Events.FS_NODE_DELETED, { nodeId });
 
-    return ok({ node });
+    return ok({ node: nodeFor(session.userId, node) });
   } catch (error) {
     return handleApiError(error);
   }

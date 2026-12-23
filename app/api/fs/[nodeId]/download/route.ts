@@ -3,7 +3,8 @@ import { getSession } from '@/lib/auth/session';
 import { readFile } from '@/lib/vfs';
 import { unauthorized, badRequest, handleApiError } from '@/lib/api';
 import { getObject } from '@/lib/storage';
-import { isInlineSafe, contentDisposition } from '@/lib/files';
+import { isInlineSafe, contentDisposition, isTextFile } from '@/lib/files';
+import { decodeDataUrl } from '@/lib/data-url';
 
 type Params = { params: Promise<{ nodeId: string }> };
 
@@ -14,7 +15,7 @@ export async function GET(request: NextRequest, { params }: Params) {
 
   try {
     const { nodeId } = await params;
-    const node = await readFile(session.userId, nodeId);
+    const { node } = await readFile(session.userId, nodeId);
     if (node.type !== 'FILE') return badRequest('Folders cannot be downloaded');
 
     const wantDownload = new URL(request.url).searchParams.get('download') === '1';
@@ -34,6 +35,12 @@ export async function GET(request: NextRequest, { params }: Params) {
       const length = object.headers.get('content-length');
       if (length) headers.set('Content-Length', length);
       return new NextResponse(object.body, { status: 200, headers });
+    }
+    // Files sent in chats are kept as data: URLs in the database
+    const attachment = isTextFile(node.name, node.mimeType ?? '') ? null : decodeDataUrl(node.content ?? '');
+    if (attachment) {
+      headers.set('Content-Length', String(attachment.byteLength));
+      return new NextResponse(attachment, { status: 200, headers });
     }
     const body = node.content ?? '';
     headers.set('Content-Length', String(Buffer.byteLength(body, 'utf8')));

@@ -174,7 +174,7 @@ export default function Terminal({ instanceId, appState, onStateChange }: AppWin
         const found = nodes.find((n) => n.name === args[0]);
         if (!found) { print(`rm: ${args[0]}: No such file or directory`, 'error'); break; }
         const res = await fetch(`/api/fs/${found.id}`, { method: 'DELETE', credentials: 'include' });
-        if (res.ok) print(`Removed: ${args[0]}`);
+        if (res.ok) print(`Removed: ${args[0]} (it is in the Trash)`);
         else print(`rm: failed`, 'error');
         break;
       }

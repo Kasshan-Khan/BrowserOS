@@ -50,7 +50,7 @@ export function serverError(message = 'Internal server error') {
 
 export function handleApiError(error: unknown): NextResponse {
   if (error instanceof VfsError) {
-    return NextResponse.json({ ok: false, error: error.message }, { status: error.status });
+    return NextResponse.json({ ok: false, error: error.message, code: error.code }, { status: error.status });
   }
 
   if (error instanceof StorageError) {

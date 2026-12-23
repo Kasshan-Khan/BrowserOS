@@ -133,6 +133,11 @@ function registerGlobalHandlers(socket: Socket): void {
   });
   socket.on('fs:shares_changed', () => notifyFsChanged());
 
+  // Signed out from another device: the login page drops the dead cookie
+  socket.on('session:ended', () => {
+    window.location.assign('/login?session_expired=1');
+  });
+
   // Collab invites
   socket.on('collab:invite', (inviteData: any) => {
     const app = appRegistry.get('collab-editor');

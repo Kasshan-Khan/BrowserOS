@@ -9,6 +9,9 @@ const DB_TOUCH_INTERVAL_SECONDS = 3600;
 // deactivated user or a deleted session stops working within this time.
 export const SESSION_RECHECK_SECONDS = 300;
 
+/** Everything Redis keeps about one session. */
+export const sessionCacheKeys = (token: string) => [RedisKeys.session(token), touchKey(token), checkKey(token)];
+
 const touchKey = (token: string) => `session_touch:${token}`;
 const checkKey = (token: string) => `session_check:${token}`;
 
@@ -109,7 +112,7 @@ async function touchDbSession(token: string, payload: SessionPayload): Promise<v
 
     await prisma.session.updateMany({
       where: { token },
-      data: { expiresAt: new Date(Date.now() + TTL.SESSION * 1000) },
+      data: { expiresAt: new Date(Date.now() + TTL.SESSION * 1000), lastSeenAt: new Date() },
     });
     await redis.expire(RedisKeys.sessionsByUser(payload.userId), TTL.SESSION);
   } catch (err) {

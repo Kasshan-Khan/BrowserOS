@@ -13,7 +13,15 @@ export interface RateLimitResult {
 // ─── Sliding window rate limiter ──────────────────────────────────────────────
 
 export async function checkRateLimit(ip: string): Promise<RateLimitResult> {
-  const key = RedisKeys.rateLimitAuth(rateLimitSubject(ip));
+  return slidingWindow(RedisKeys.rateLimitAuth(rateLimitSubject(ip)));
+}
+
+/** Password checks of a signed-in user: counted per account, wherever they come from. */
+export async function checkUserRateLimit(userId: string): Promise<RateLimitResult> {
+  return slidingWindow(RedisKeys.rateLimitAuth(`user:${userId}`));
+}
+
+async function slidingWindow(key: string): Promise<RateLimitResult> {
   const now = Date.now();
   const windowStart = now - WINDOW_SECONDS * 1000;
 

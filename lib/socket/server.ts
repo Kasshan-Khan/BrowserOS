@@ -27,6 +27,7 @@ export const Rooms = {
   userDesktop: (userId: string) => `desktop:${userId}`,
   userFs: (userId: string) => `fs:${userId}`,
   userNotifications: (userId: string) => `notify:${userId}`,
+  session: (sessionId: string) => `session:${sessionId}`,
   collabSession: (sessionId: string) => `collab:session:${sessionId}`,
   groupChat: (groupId: string) => `group:${groupId}`,
 } as const;
@@ -45,6 +46,9 @@ export const Events = {
   FS_NODE_MOVED: 'fs:node_moved',
   FS_SHARED: 'fs:shared', // someone shared an item with you
   FS_SHARES_CHANGED: 'fs:shares_changed', // what is shared with you changed
+
+  // Session
+  SESSION_ENDED: 'session:ended', // this device was signed out from another one
 
   // Notifications
   NOTIFICATION: 'notification',
@@ -399,6 +403,7 @@ export function initSocketIO(httpServer: HTTPServer): SocketIOServer {
       await socket.join(Rooms.userDesktop(userId));
       await socket.join(Rooms.userFs(userId));
       await socket.join(Rooms.userNotifications(userId));
+      await socket.join(Rooms.session(socket.data.sessionId as string));
 
       // Mark user online
       await setUserOnline(userId);
@@ -471,6 +476,15 @@ export function emitFsEvent(userId: string, event: string, data: unknown): void 
   const io = getIO();
   if (!io) return;
   io.to(Rooms.userFs(userId)).emit(event, data);
+}
+
+/** Tells the devices of ended sessions to go to the login page, and disconnects them. */
+export function endSocketSessions(sessionIds: string[]): void {
+  const io = getIO();
+  if (!io || sessionIds.length === 0) return;
+  const rooms = sessionIds.map(Rooms.session);
+  io.to(rooms).emit(Events.SESSION_ENDED, {});
+  io.in(rooms).disconnectSockets(true);
 }
 
 export function emitDesktopEvent(userId: string, event: string, data: unknown): void {

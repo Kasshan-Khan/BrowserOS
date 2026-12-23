@@ -1,5 +1,5 @@
 import { NextRequest } from 'next/server';
-import { getSession, destroyAllSessions, clearSessionCookie } from '@/lib/auth/session';
+import { getSession, destroyOtherSessions } from '@/lib/auth/session';
 import { prisma } from '@/lib/db';
 import { audit } from '@/lib/audit';
 import { ok, unauthorized, handleApiError, getClientIp } from '@/lib/api';
@@ -31,24 +31,23 @@ export async function GET() {
   }
 }
 
-// DELETE /api/auth/sessions — Logout all other devices
+// DELETE /api/auth/sessions — Sign out all other devices; this one stays signed in
 export async function DELETE(request: NextRequest) {
   const session = await getSession();
   if (!session) return unauthorized();
 
   try {
-    await destroyAllSessions(session.userId);
-    await clearSessionCookie();
+    const ended = await destroyOtherSessions(session.userId, session.sessionId);
 
     await audit({
       userId: session.userId,
       action: 'AUTH_LOGOUT',
-      metadata: { allDevices: true },
+      metadata: { otherDevices: true, ended },
       ipAddress: getClientIp(request),
       userAgent: request.headers.get('user-agent') ?? undefined,
     });
 
-    return ok({ message: 'All sessions revoked' });
+    return ok({ ended });
   } catch (error) {
     return handleApiError(error);
   }

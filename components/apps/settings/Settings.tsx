@@ -6,14 +6,17 @@ import { useDesktopStore } from '@/store/desktop.store';
 import { useAuthStore } from '@/store/auth.store';
 import { WALLPAPERS } from '@/components/desktop/Wallpaper';
 import { appRegistry } from '@/registry/app-registry';
+import { useIsMobile } from '@/hooks/useIsMobile';
+import { SecuritySettings } from './SecuritySettings';
 
-type Section = 'appearance' | 'desktop' | 'account' | 'about';
+type Section = 'appearance' | 'desktop' | 'account' | 'security' | 'about';
 
 export default function Settings({ instanceId, appState, onStateChange }: AppWindowProps) {
   const [section, setSection] = useState<Section>((appState.section as Section) ?? 'appearance');
   const { wallpaper, setWallpaper, taskbarApps, addToTaskbar, removeFromTaskbar } = useDesktopStore();
   const user = useAuthStore((s) => s.user);
   const [saveMsg, setSaveMsg] = useState('');
+  const isMobile = useIsMobile();
 
   async function saveWallpaper(wp: string) {
     setWallpaper(wp);
@@ -31,24 +34,25 @@ export default function Settings({ instanceId, appState, onStateChange }: AppWin
     { id: 'appearance', icon: '🎨', label: 'Appearance' },
     { id: 'desktop', icon: '🖥️', label: 'Desktop' },
     { id: 'account', icon: '👤', label: 'Account' },
+    { id: 'security', icon: '🔒', label: 'Security' },
     { id: 'about', icon: 'ℹ️', label: 'About' },
   ];
 
   return (
-    <div className="flex h-full" style={{ background: '#1e1e2e', color: '#cdd6f4' }}>
-      {/* Sidebar */}
+    <div className={`flex h-full ${isMobile ? 'flex-col' : ''}`} style={{ background: '#1e1e2e', color: '#cdd6f4' }}>
+      {/* Sidebar; on phones a row of tabs, so the page gets the full width */}
       <div
-        className="w-48 flex flex-col flex-shrink-0 py-2"
-        style={{ borderRight: '1px solid rgba(255,255,255,0.08)' }}
+        className={isMobile ? 'flex overflow-x-auto flex-shrink-0 py-2' : 'w-48 flex flex-col flex-shrink-0 py-2'}
+        style={{ [isMobile ? 'borderBottom' : 'borderRight']: '1px solid rgba(255,255,255,0.08)', scrollbarWidth: 'none' }}
       >
-        <div className="px-4 py-2 text-sm font-semibold" style={{ color: '#6c7086' }}>
+        {!isMobile && <div className="px-4 py-2 text-sm font-semibold" style={{ color: '#6c7086' }}>
           SETTINGS
-        </div>
+        </div>}
         {navItems.map((item) => (
           <button
             key={item.id}
             onClick={() => { setSection(item.id); onStateChange({ ...appState, section: item.id }); }}
-            className="flex items-center gap-3 px-4 py-2.5 text-sm text-left transition-colors hover:bg-white/10 rounded-lg mx-2"
+            className={`flex items-center text-sm text-left transition-colors hover:bg-white/10 rounded-lg flex-shrink-0 ${isMobile ? 'gap-1.5 px-3 py-2 mx-0.5' : 'gap-3 px-4 py-2.5 mx-2'}`}
             style={{
               background: section === item.id ? 'rgba(137,180,250,0.15)' : 'transparent',
               color: section === item.id ? '#89b4fa' : '#cdd6f4',
@@ -61,7 +65,7 @@ export default function Settings({ instanceId, appState, onStateChange }: AppWin
       </div>
 
       {/* Content */}
-      <div className="flex-1 overflow-auto p-6">
+      <div className={`flex-1 min-h-0 overflow-auto ${isMobile ? 'p-4' : 'p-6'}`}>
         {saveMsg && (
           <div className="mb-4 text-sm px-3 py-2 rounded-lg" style={{ background: 'rgba(166,227,161,0.15)', color: '#a6e3a1' }}>
             {saveMsg}
@@ -156,6 +160,8 @@ export default function Settings({ instanceId, appState, onStateChange }: AppWin
             )}
           </div>
         )}
+
+        {section === 'security' && <SecuritySettings />}
 
         {section === 'about' && (
           <div className="space-y-6">

@@ -8,9 +8,12 @@ A production-grade, web-based operating system built with Next.js 15, TypeScript
 - **Desktop Environment** — Wallpaper themes, desktop icons, right-click context menus, drag-and-drop positioning, and persistent layout synced across devices. Files in `/home/Desktop` appear on the desktop; drag files between the desktop and File Explorer (onto folders, the open folder or its breadcrumbs) to move them.
 - **Phones** — On small screens apps open full screen, the desktop becomes a home screen of apps and Desktop files, and the taskbar switches apps (🏠 returns home).
 - **Window Manager** — Resizable, draggable, multi-instance windows with z-index stacking and macOS-style traffic light controls.
-- **Virtual File System** — Nested directories, search, move/copy/delete/rename, RBAC permissions (Owner/Editor/Viewer), and soft deletes.
+- **Virtual File System** — Nested directories, search, move/copy/delete/rename, and RBAC permissions (Owner/Editor/Viewer) that apply to everything inside a folder.
+- **Trash** — Deleted files go to the Trash with an Undo button. Restore them with their contents, delete them forever, or let them be removed after 30 days.
+- **Sharing** — Right-click a file or folder and choose Share… to let friends view or edit it. They find it in "Shared with me", and changes and access updates appear live on both sides.
+- **Security settings** — See the devices signed in to your account, sign out one or all others at once, and change your password.
 - **Uploads** — Upload from File Explorer or drop files from your computer onto the desktop or a folder (up to 10 MB each). Text files stay editable; images, PDFs, audio and video are stored in a private Supabase Storage bucket and open in the File Viewer.
-- **Built-in Applications** — File Explorer, Terminal, Text Editor, Notes, Calculator, Settings.
+- **Built-in Applications** — File Explorer, Terminal, Text Editor, Notes, Calculator, Settings, Trash.
 - **Messaging & Socials** — Real-time messaging, group chats, friends lists, typing indicators, and online/offline presence status.
 - **Video & Voice Calls (WebRTC)** — Peer-to-peer encrypted video, voice, and screen-sharing using custom WebRTC signaling.
 - **Collab Editor** — Real-time collaborative text editing backed by a Yjs CRDT, so simultaneous edits from several users merge instead of overwriting each other. Any participant's edits are saved to the file, even when its owner is offline.
@@ -70,7 +73,7 @@ npm run prisma:seed
 npm run dev
 ```
 
-Run the unit tests (security guards, collaborative-editing merge logic, window manager, file-system repair):
+Run the unit tests (security guards, collaborative-editing merge logic, window manager, file-system repair, sharing and Trash rules):
 
 ```bash
 npm test
@@ -82,7 +85,7 @@ Run the end-to-end suite against a running local server (`npm run build && npm s
 npm run test:e2e
 ```
 
-Run the browser UI tests (Playwright, Chromium) against the same running server: sign-up and login, opening apps and windows, File Explorer, drag and drop between the desktop and File Explorer, and the phone layout. Install the browser once with `npx playwright install chromium`; the same localhost-only rule applies:
+Run the browser UI tests (Playwright, Chromium) against the same running server: sign-up and login, opening apps and windows, File Explorer, drag and drop between the desktop and File Explorer, the Trash, sharing between two users, the Security page, and the phone layout. Install the browser once with `npx playwright install chromium`; the same localhost-only rule applies:
 
 ```bash
 npm run test:ui

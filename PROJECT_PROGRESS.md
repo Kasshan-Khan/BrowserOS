@@ -30,7 +30,9 @@
 - `POST /api/auth/logout` — Redis + DB session cleanup
 - `GET /api/auth/me` — Session validation
 - `POST /api/auth/reset-password` — Password reset: emailed through Brevo's HTTPS API (`BREVO_API_KEY`, no domain needed; Render free blocks SMTP), sent without delaying the response (no account enumeration by timing); only a SHA-256 hash of the token is stored; one open link per account, 1 hour, single use, all links and sessions revoked on reset; links never logged in production
-- `GET/DELETE /api/auth/sessions` — Multi-device session management
+- `GET/DELETE /api/auth/sessions` — List signed-in devices / sign out all others
+- `DELETE /api/auth/sessions/:sessionId` — Sign out one device; its open tabs go to the login page at once
+- `POST /api/auth/change-password` — Needs the current password (attempts limited per user); signs out the other devices and voids open reset links
 - HTTP-only secure cookies
 - Redis sliding-window rate limiting on auth endpoints, keyed by an IP forged headers cannot change (Cloudflare's `CF-Connecting-IP` from Render's proxy only; IPv6 per /64)
 - Audit logging on all auth events
@@ -62,27 +64,32 @@
 - `GET /api/fs?q=` — Search files
 - `GET /api/fs/:nodeId` — Read node
 - `PATCH /api/fs/:nodeId` — Update content / rename
-- `DELETE /api/fs/:nodeId` — Soft delete
+- `DELETE /api/fs/:nodeId` — Move to the owner's Trash
+- `GET/DELETE /api/fs/trash` — List / empty the Trash
+- `POST/DELETE /api/fs/trash/:nodeId` — Restore / delete forever
+- `GET /api/fs/shared` — Files friends shared with the user
 - `POST /api/fs/:nodeId/move` — Move node
-- `POST /api/fs/:nodeId/copy` — Copy node
-- `GET/POST/DELETE /api/fs/:nodeId/permissions` — RBAC management
+- `POST /api/fs/:nodeId/copy` — Copy a file, or a folder with its contents (up to 200 items)
+- `GET/POST/DELETE /api/fs/:nodeId/permissions` — See, give (friends only, view or edit) and take away access
 - `POST /api/fs/upload` — Upload (10 MB): text into the database, other files into Supabase Storage (100 MB per user)
 - `GET /api/fs/:nodeId/download` — File bytes after a permission check; only images, PDF, audio, video and plain text inline, everything else as a download; no scripts (CSP)
 - Self-referential tree in PostgreSQL
-- Soft delete with `deletedAt` timestamp
+- Soft delete with `deletedAt` timestamp: everything deleted together is one Trash item and is restored together; removed for good after 30 days, stored objects included (cleanup every 6 hours, one server at a time)
+- Sharing a folder shares everything in it; what others add belongs to the folder's owner and uses their space; paths of other people's folders are never revealed
 - Home directory bootstrap on signup
 - Audit logging on all FS operations
 - Delete, rename and move find a folder's contents through `parentId`, never by path (paths repeat across users); name clashes and moving a folder into itself are refused with clear messages (409/400)
 - `npm run repair:vfs` — one-time repair of the damage done by the earlier path-based code (preview by default, `-- --apply` to change)
 
 ### Phase 6 — Applications ✅
-- **File Explorer** — Grid/list view, breadcrumb navigation, create/rename/delete, context menu, drag and drop, uploads, live refresh
+- **File Explorer** — Grid/list view, breadcrumb navigation, create/rename/delete, context menu, drag and drop, uploads, live refresh, Share… dialog, "Shared with me"
+- **Trash** — Restore, Delete forever, Empty Trash, days left for each item
 - **File Viewer** — Uploaded images, PDFs, audio and video (opened from files; hidden from the app list)
 - **Terminal** — Full VFS-backed shell: pwd, ls, cd, mkdir, touch, rm, cat, mv, cp, clear, history
-- **Text Editor** — Line numbers, auto-save (1.5s debounce), Ctrl+S, Save As, dirty indicator
+- **Text Editor** — Line numbers, auto-save (1.5s debounce), Ctrl+S, Save As, dirty indicator, view-only mode for shared files
 - **Notes** — Sidebar note list, rich text editing, auto-title from content
 - **Calculator** — Full arithmetic with operator chaining and history
-- **Settings** — Wallpaper picker, taskbar pin/unpin, account info, about section
+- **Settings** — Wallpaper picker, taskbar pin/unpin, account info, security (signed-in devices, change password), about section
 - Plugin architecture via `AppRegistry` — apps are dynamically registerable
 
 ### Phase 7 — Realtime ✅
@@ -90,7 +97,7 @@
 - Cookie-based socket authentication
 - Personal rooms: `desktop:{userId}`, `fs:{userId}`, `notify:{userId}`
 - Desktop events: wallpaper change, layout update → synced across tabs/devices
-- FS events: node created/updated/deleted/moved → synced in real-time
+- FS events: node created/updated/deleted/moved → synced in real-time to everyone with access; sharing changes → `fs:shared`, `fs:shares_changed`
 - `useSocket` hook — auto-connects on authentication, handles all events
 - Reconnection never gives up: exponential backoff (1s → 30s, randomised), immediate retry on `online` / tab visible, "Reconnecting…" indicator after 2s offline
 - `useWindowPersistence` — debounced window state sync
@@ -111,7 +118,8 @@
 - HTTP-only, SameSite=lax, Secure cookies
 - Redis sliding-window rate limiting on auth endpoints, keyed by an IP forged headers cannot change (Cloudflare's `CF-Connecting-IP` from Render's proxy only; IPv6 per /64)
 - Zod validation on all API inputs
-- RBAC on all VFS operations (OWNER/EDITOR/VIEWER)
+- RBAC on all VFS operations (OWNER/EDITOR/VIEWER), inherited from parent folders
+- Files sent in chats are stored and shared only after the friendship or group membership is checked
 - CSRF protection: middleware rejects cross-origin POST/PUT/PATCH/DELETE on `/api/*` (Origin / Sec-Fetch-Site check)
 - Sliding sessions: Redis TTL, DB `expiresAt` and cookie are extended on activity; DB fallback when Redis loses a session (HTTP and Socket.IO)
 - Cached sessions re-checked against the database every 5 minutes: deleted sessions and deactivated users are signed out, and their open sockets disconnected
@@ -137,9 +145,10 @@
 - [x] File upload support (Supabase Storage for binary files)
 - [x] Drag-and-drop between File Explorer and desktop
 - [x] Phone layout
-- [x] End-to-end tests: `npm run test:e2e` (HTTP and Socket.IO, 105 checks, runs in CI with a Supabase Storage stand-in)
-- [x] Browser UI tests: `npm run test:ui` (Playwright in Chromium: auth, windows, File Explorer, drag and drop, phone layout; runs in CI)
-- [ ] Unit tests for VFS logic and auth (security guards, collab merge logic, window store, VFS repair, upload rules and email settings are covered: `npm test`)
+- [x] End-to-end tests: `npm run test:e2e` (HTTP and Socket.IO, 166 checks, runs in CI with a Supabase Storage stand-in)
+- [x] Browser UI tests: `npm run test:ui` (Playwright in Chromium: auth, windows, File Explorer, drag and drop, Trash, sharing, Security page, phone layout; runs in CI)
+- [x] Trash with restore, file sharing between friends, Security page in Settings
+- [ ] Unit tests for VFS logic and auth (security guards, collab merge logic, window store, VFS repair, access and Trash rules, upload rules and email settings are covered: `npm test`)
 - [ ] Docker production image
 
 ---
@@ -199,6 +208,14 @@
 **Decision:** Non-text uploads go to a private Supabase Storage bucket (REST API, secret key on the server); browsers download through `/api/fs/:id/download`. Text uploads stay in `fs_nodes.content`.
 **Rationale:** Keeps the 500 MB database small and text files editable, while every download is permission-checked and served with safe headers; no storage keys or public URLs reach the browser.
 
+### ADR-012: Access follows the folder tree
+**Decision:** A user's level on an item is the highest one found on it or any folder above it; owning a folder means owning what is inside. Moving between two people's files is a copy.
+**Rationale:** Sharing a folder is one row however much it holds, and new files in it are shared without extra writes. Copying keeps every file under one owner, whose space it uses.
+
+### ADR-013: Trash as batches of soft-deleted rows
+**Decision:** Everything removed by one delete gets the same `deletedAt`; the Trash shows the top item and restores or removes the whole batch. After 30 days stored objects are deleted first, then the rows.
+**Rationale:** No extra table, and a file deleted earlier on its own does not come back with its folder. If storage fails, the rows stay and the next cleanup tries again.
+
 ---
 
 ## Commit History
@@ -215,13 +232,18 @@
 | POST | /api/auth/logout | Logout |
 | GET | /api/auth/me | Current user |
 | POST | /api/auth/reset-password | Request/complete reset |
-| GET/DELETE | /api/auth/sessions | Session management |
+| GET/DELETE | /api/auth/sessions | List devices / sign out the others |
+| DELETE | /api/auth/sessions/[sessionId] | Sign out one device |
+| POST | /api/auth/change-password | Change password |
 | GET/PUT | /api/desktop/layout | Desktop layout |
 | GET/PUT/DELETE | /api/desktop/windows | Window states |
 | GET/POST | /api/fs | List/create nodes |
 | GET/PATCH/DELETE | /api/fs/[nodeId] | Node operations |
 | POST | /api/fs/[nodeId]/move | Move node |
 | POST | /api/fs/[nodeId]/copy | Copy node |
+| GET/DELETE | /api/fs/trash | List / empty the Trash |
+| POST/DELETE | /api/fs/trash/[nodeId] | Restore / delete forever |
+| GET | /api/fs/shared | Shared with me |
 | GET/POST/DELETE | /api/fs/[nodeId]/permissions | RBAC |
 | GET | /api/search | Unified search |
 | GET | /api/admin/audit | Audit logs (admin) |

@@ -1,6 +1,6 @@
 # BrowserOS
 
-A production-grade, web-based operating system built with Next.js 15, TypeScript, PostgreSQL, Redis, and Socket.IO. Designed to resemble ChromeOS/macOS and built to support thousands of concurrent users with real-time syncing, peer-to-peer WebRTC communications, and real-time collaboration.
+A production-grade, web-based operating system built with Next.js 15, TypeScript, PostgreSQL, Redis, and Socket.IO. Designed to resemble ChromeOS/macOS and built for many users at once, with real-time syncing, peer-to-peer WebRTC communications, and real-time collaboration. In [load tests](#load-test), one server handled 1,000 active users.
 
 ## 🚀 Features
 
@@ -91,6 +91,19 @@ Run the browser UI tests (Playwright, Chromium) against the same running server:
 npm run test:ui
 ```
 
+### Load test
+
+One server process on a laptop served 1,000 active users: 95 of 100 actions took 0.11 s or less, and none failed. It broke between 1,250 and 1,750 users, when its processor core was full. People who arrive at such a busy moment wait a few seconds for the desktop. The live site runs on a free plan with a tenth of a core, so expect far fewer there.
+
+Test it on your own computer (Postgres and Redis must be running):
+
+```bash
+npm run build
+npm run test:load quick
+```
+
+[tests/load](tests/load/README.md) has the guide, all results, the recorded evidence, and what the test does not cover.
+
 Every push to `main` and every pull request is checked by GitHub Actions (`.github/workflows/ci.yml`): typecheck, unit tests, migrations applied to a fresh database and compared with `schema.prisma`, a production build, and the end-to-end and browser UI suites against the built app with its own Postgres and Redis.
 
 Prisma settings (schema path, migrations, seed command) live in `prisma.config.ts`, which also loads `.env` for the Prisma CLI.
@@ -138,7 +151,7 @@ Add the following Environment Variables in your Render dashboard:
 
 The last five are optional. Without Brevo, reset emails are not sent; without Supabase Storage, only text files can be uploaded.
 
-Save and deploy! BrowserOS will boot up, connect to your cloud databases, and handle thousands of real-time WebSocket connections.
+Save and deploy! BrowserOS will boot up, connect to your cloud databases, and accept real-time WebSocket connections. See [Load test](#load-test) for how many users to expect.
 
 ### Changing the database schema
 1. Edit `prisma/schema.prisma`, then run `npx prisma migrate dev --name <change>` locally. It writes a new SQL file under `prisma/migrations`.

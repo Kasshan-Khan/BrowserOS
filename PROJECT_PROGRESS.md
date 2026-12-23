@@ -147,6 +147,7 @@
 - [x] Phone layout
 - [x] End-to-end tests: `npm run test:e2e` (HTTP and Socket.IO, 166 checks, runs in CI with a Supabase Storage stand-in)
 - [x] Browser UI tests: `npm run test:ui` (Playwright in Chromium: auth, windows, File Explorer, drag and drop, Trash, sharing, Security page, phone layout; runs in CI)
+- [x] Load test: `npm run test:load` (one server on a laptop: 1,000 active users work well, the limit is between 1,250 and 1,750 and is the processor; guide and recorded evidence in `tests/load`; not run in CI)
 - [x] Trash with restore, file sharing between friends, Security page in Settings
 - [ ] Unit tests for VFS logic and auth (security guards, collab merge logic, window store, VFS repair, access and Trash rules, upload rules and email settings are covered: `npm test`)
 - [ ] Docker production image

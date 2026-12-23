@@ -11,6 +11,7 @@
     "test": "tsx --test tests/ssrf.test.ts tests/origin.test.ts tests/collab.test.ts tests/validation.test.ts tests/window-store.test.ts tests/vfs-repair.test.ts tests/files.test.ts tests/email-config.test.ts tests/client-ip.test.ts tests/access.test.ts tests/trash.test.ts tests/device.test.ts",
     "test:e2e": "node tests/e2e/run.cjs",
     "test:ui": "playwright test",
+    "test:load": "node tests/load/run.cjs",
     "repair:vfs": "tsx scripts/repair-vfs.ts",
     "prisma:generate": "prisma generate",
     "prisma:migrate": "prisma migrate dev",

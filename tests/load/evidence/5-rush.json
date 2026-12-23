@@ -1,0 +1,139 @@
+{
+  "verdict": "**500 active users** worked. The limit was not reached.",
+  "startedAt": "2026-12-23T09:47:22.564Z",
+  "finishedAt": "2026-12-23T09:48:03.925Z",
+  "settings": {
+    "test": "rush",
+    "steps": [
+      100,
+      500
+    ],
+    "seconds": 10,
+    "arrivals": 50,
+    "idle": false
+  },
+  "limits": {
+    "p95Ms": 1000,
+    "errorRate": 0.01,
+    "freeMemoryMb": 400
+  },
+  "machine": {
+    "cpu": "13th Gen Intel(R) Core(TM) i5-13420H",
+    "threads": 12,
+    "memoryGb": 16,
+    "os": "Windows 10.0.26300",
+    "node": "v24.6.0"
+  },
+  "app": {
+    "commit": "8c9599f",
+    "changed": false,
+    "build": "ID18vDB0_D9aPhr-BGrCu"
+  },
+  "steps": [
+    {
+      "users": 100,
+      "online": 100,
+      "actionsPerSecond": 8.4,
+      "p50Ms": 22,
+      "p95Ms": 43,
+      "p99Ms": 74,
+      "messageP95Ms": 72,
+      "failed": 0,
+      "failedArriving": 0,
+      "cpuPercent": 16,
+      "cpuMsPerAction": 19,
+      "arrivingCpuPercent": 138,
+      "serverMb": 244,
+      "testerLagMs": 21,
+      "p95MsByAction": {
+        "connect": 1449,
+        "open desktop": 2155,
+        "list folder": 27,
+        "open file": 29,
+        "save file": 51,
+        "search": 39,
+        "send message": 74
+      },
+      "problems": {},
+      "passed": true
+    },
+    {
+      "users": 500,
+      "online": 500,
+      "actionsPerSecond": 46.9,
+      "p50Ms": 25,
+      "p95Ms": 62,
+      "p99Ms": 79,
+      "messageP95Ms": 60,
+      "failed": 0,
+      "failedArriving": 0,
+      "cpuPercent": 56,
+      "cpuMsPerAction": 11.9,
+      "arrivingCpuPercent": 130,
+      "serverMb": 490,
+      "testerLagMs": 23,
+      "p95MsByAction": {
+        "connect": 2680,
+        "open desktop": 8044,
+        "list folder": 49,
+        "open file": 62,
+        "save file": 72,
+        "search": 87,
+        "send message": 62
+      },
+      "problems": {},
+      "passed": true
+    }
+  ],
+  "timelineColumns": [
+    "second",
+    "online",
+    "CPU %",
+    "server MB",
+    "event loop delay ms"
+  ],
+  "timeline": [
+    [-3,0,79,225,904],
+    [-2,0,46,236,420],
+    [-1,0,0,236,25],
+    [0,0,47,260,179],
+    [1,0,130,309,91],
+    [3,0,126,345,151],
+    [4,89,158,358,142],
+    [5,100,41,359,23],
+    [6,100,14,359,24],
+    [7,100,6,359,22],
+    [8,100,16,360,23],
+    [9,100,5,360,22],
+    [10,100,11,360,22],
+    [11,100,26,239,22],
+    [12,100,23,240,21],
+    [13,100,17,242,22],
+    [14,100,25,244,23],
+    [15,100,19,244,22],
+    [16,100,47,250,37],
+    [17,100,134,261,135],
+    [18,100,130,311,227],
+    [19,100,124,368,337],
+    [21,104,129,425,359],
+    [22,107,123,449,356],
+    [23,116,116,464,355],
+    [24,118,153,483,374],
+    [25,124,109,490,390],
+    [26,149,121,495,385],
+    [27,166,122,506,439],
+    [28,271,141,494,179],
+    [29,500,164,460,73],
+    [30,500,48,458,24],
+    [31,500,56,459,22],
+    [32,500,53,463,25],
+    [33,500,49,464,24],
+    [34,500,60,470,21],
+    [35,500,59,476,25],
+    [36,500,38,477,24],
+    [37,500,53,478,22],
+    [38,500,65,484,25],
+    [39,500,60,489,27],
+    [40,500,70,490,25]
+  ]
+}

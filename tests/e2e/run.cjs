@@ -141,7 +141,7 @@ async function getUser(role) {
   const token = tokenFrom(res);
   if (!token) throw new Error(`Could not sign up ${name}: ${res.status} ${res.text.slice(0, 200)}`);
   const me = await api({ token }, 'GET', '/api/auth/me');
-  return { name, token, id: me.json.data.user.id };
+  return { name, token, id: me.json.data.user.id, email, password };
 }
 
 // ─── Socket helpers ──────────────────────────────────────────────────────────
@@ -505,6 +505,209 @@ async function cleanup(prisma, redis, users) {
       check('a copy gets its own stored object with the same bytes', [200, 201].includes(copy.status) && copyNode?.storageKey && copyNode.storageKey !== node?.storageKey && copyDl && Buffer.from(copyDl).equals(Buffer.from(png)), `${copy.status} ${copy.text.slice(0, 150)}`);
     }
 
+    // ── Trash ──
+    console.log('\nTrash');
+    const trash = async (user) => (await api(user, 'GET', '/api/fs/trash')).json?.data;
+    const inTrash = async (user, id) => (await trash(user)).items.find((i) => i.id === id);
+    const names = async (user, parentId) => (await api(user, 'GET', `/api/fs?parentId=${parentId}`)).json?.data?.nodes?.map((n) => n.name).sort();
+    const T = await mk(alice, `e2e-trash-${RUN_ID}`, 'DIRECTORY');
+    const tA = await mk(alice, 'a.txt', 'FILE', T.id, 'aaa');
+    const tSub = await mk(alice, 'sub', 'DIRECTORY', T.id);
+    const tB = await mk(alice, 'b.txt', 'FILE', tSub.id, 'bbbb');
+    await api(alice, 'DELETE', `/api/fs/${tA.id}`); // on its own, before its folder
+    await api(alice, 'DELETE', `/api/fs/${T.id}`);
+    const listed = (await trash(alice)).items;
+    const tItem = listed.find((i) => i.id === T.id);
+    check('a deleted folder is one item in the Trash, with its contents counted', tItem?.items === 2 && tItem?.size === 4 && tItem?.location === '/' && !listed.some((i) => [tSub.id, tB.id].includes(i.id)), JSON.stringify(tItem));
+    const aItem = listed.find((i) => i.id === tA.id);
+    check('a file deleted earlier from that folder stays a separate item', !!aItem && aItem.location === null, JSON.stringify(aItem));
+    const keep = (new Date(tItem.purgeAt) - new Date(tItem.deletedAt)) / 86400_000;
+    check('items are kept for 30 days', keep === 30, keep);
+    check("nobody else sees or restores someone's deleted files", !(await inTrash(bob, T.id)) && (await api(bob, 'POST', `/api/fs/trash/${T.id}`)).status === 404 && (await api(bob, 'DELETE', `/api/fs/trash/${T.id}`)).status === 404);
+    check('deleting something twice is refused', (await api(alice, 'DELETE', `/api/fs/${T.id}`)).status === 404);
+    const back = await api(alice, 'POST', `/api/fs/trash/${T.id}`);
+    check('restoring a folder brings back what was deleted with it, and only that', back.status === 200 && back.json.data.relocated === false && (await getNode(alice, tB.id))?.path === `${T.path}/sub/b.txt` && JSON.stringify(await names(alice, T.id)) === '["sub"]', back.text.slice(0, 150));
+    await api(alice, 'POST', `/api/fs/trash/${tA.id}`);
+    check('the other file then goes back into its folder', JSON.stringify(await names(alice, T.id)) === '["a.txt","sub"]');
+    check('restoring something that is not in the Trash is refused', (await api(alice, 'POST', `/api/fs/trash/${tA.id}`)).status === 404);
+    // The name is taken by now
+    await api(alice, 'DELETE', `/api/fs/${tA.id}`);
+    await mk(alice, 'a.txt', 'FILE', T.id, 'new');
+    const clashBack = await api(alice, 'POST', `/api/fs/trash/${tA.id}`);
+    check('a restored file gets a new name when the old one is taken', clashBack.json?.data?.node?.name === 'a (restored).txt' && (await getNode(alice, tA.id))?.content === 'aaa', clashBack.text.slice(0, 150));
+    // Its folder is deleted for good
+    await api(alice, 'DELETE', `/api/fs/${tB.id}`);
+    await api(alice, 'DELETE', `/api/fs/${T.id}`);
+    const purgeT = await api(alice, 'DELETE', `/api/fs/trash/${T.id}`);
+    check('deleting a folder forever removes its contents, not files deleted earlier', purgeT.status === 200 && purgeT.json.data.purged === 4 && (await prisma.fsNode.count({ where: { id: { in: [T.id, tSub.id, tA.id] } } })) === 0 && !!(await inTrash(alice, tB.id)), purgeT.text);
+    const homeless = await api(alice, 'POST', `/api/fs/trash/${tB.id}`);
+    check('a file whose folder is gone is restored to the home folder', homeless.json?.data?.relocated === true && homeless.json.data.node.path === '/home/b.txt', homeless.text.slice(0, 200));
+    if (storage) {
+      const objects = (id) => [...storage.objects.keys()].filter((k) => k.endsWith(`/${id}`)).length;
+      const usage = async () => (await trash(alice)).usage;
+      const up = (await upload(alice, `e2e-purge-${RUN_ID}.png`, 'image/png', png)).json.data.node;
+      const before = await usage();
+      await api(alice, 'DELETE', `/api/fs/${up.id}`);
+      const during = await usage();
+      check('an uploaded file in the Trash still uses its space', objects(up.id) === 1 && during.used === before.used && during.inTrash === before.inTrash + png.length, JSON.stringify(during));
+      await api(alice, 'DELETE', `/api/fs/trash/${up.id}`);
+      const afterwards = await usage();
+      check('deleting it forever removes the stored file and frees the space', objects(up.id) === 0 && afterwards.used === before.used - png.length, JSON.stringify(afterwards));
+    } else skip('stored files in the Trash', 'SUPABASE_URL is not a local storage stand-in');
+    // Automatic removal
+    const oldFile = await mk(alice, `e2e-old-${RUN_ID}.txt`, 'FILE', null, 'old');
+    await api(alice, 'DELETE', `/api/fs/${oldFile.id}`);
+    const cleanupOn = (days) => JSON.parse(require('child_process').execFileSync(process.execPath,
+      [require.resolve('tsx/cli'), '--conditions', 'react-server', require('path').join(__dirname, 'purge-expired.ts'), alice.id, new Date(Date.now() + days * 86400_000).toISOString()],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'inherit'] }).trim().split('\n').pop()).purged;
+    const early = cleanupOn(29);
+    check('the cleanup leaves items alone for 30 days', early === 0 && !!(await inTrash(alice, oldFile.id)), early);
+    const due = cleanupOn(31);
+    check('after 30 days it deletes them for good', due >= 1 && (await prisma.fsNode.count({ where: { id: oldFile.id } })) === 0, due);
+    const bGone = await mk(bob, `e2e-bob-${RUN_ID}.txt`, 'FILE', null, 'bob');
+    await api(bob, 'DELETE', `/api/fs/${bGone.id}`);
+    const aGone = await mk(alice, `e2e-gone-${RUN_ID}.txt`, 'FILE', null, 'x');
+    await api(alice, 'DELETE', `/api/fs/${aGone.id}`);
+    const emptied = await api(alice, 'DELETE', '/api/fs/trash');
+    check("Empty Trash only empties the user's own", emptied.status === 200 && (await trash(alice)).items.length === 0 && !!(await inTrash(bob, bGone.id)) && (await getNode(alice, tB.id))?.name === 'b.txt', emptied.text);
+
+    // ── Sharing ──
+    console.log('\nSharing');
+    const shared = async (user) => (await api(user, 'GET', '/api/fs/shared')).json?.data?.nodes ?? [];
+    const share = (user, id, target, level) => api(user, 'POST', `/api/fs/${id}/permissions`, { userId: target.id, level });
+    const unshare = (user, id, target) => api(user, 'DELETE', `/api/fs/${id}/permissions?userId=${target.id}`);
+    const secret = await mk(alice, `e2e-private-${RUN_ID}`, 'DIRECTORY');
+    const F = await mk(alice, 'Project', 'DIRECTORY', secret.id);
+    const fFile = await mk(alice, 'plan.txt', 'FILE', F.id, 'the plan');
+    const fSub = await mk(alice, 'sub', 'DIRECTORY', F.id);
+    const deep = await mk(alice, `deep-${RUN_ID}.txt`, 'FILE', fSub.id, 'deep');
+    check('files can only be shared with friends', (await share(alice, F.id, carol, 'VIEWER')).status === 403);
+    check('nobody can be made an owner', (await share(alice, F.id, bob, 'OWNER')).status === 400);
+    check("nobody can share someone else's file", (await share(bob, F.id, alice, 'VIEWER')).status === 403);
+    sb.events.length = 0;
+    const shareView = await share(alice, F.id, bob, 'VIEWER');
+    await sleep(300);
+    check('sharing works and tells the friend at once', shareView.status === 200 && got(sb, 'fs:shared', (d) => d.name === 'Project').length === 1, shareView.text);
+    const bobSees = (await shared(bob)).find((n) => n.id === F.id);
+    check('it is in Shared with me, without revealing where the owner keeps it', bobSees?.access === 'VIEWER' && bobSees.owner.id === alice.id && bobSees.path === '/Project' && !('email' in bobSees.owner) && !JSON.stringify(bobSees).includes('e2e-private'), JSON.stringify(bobSees));
+    check("it is not mixed into the friend's own files", !(await api(bob, 'GET', '/api/fs')).json.data.nodes.some((n) => n.ownerId !== bob.id));
+    const inF = (await api(bob, 'GET', `/api/fs?parentId=${F.id}`)).json?.data;
+    check('the friend can open the folder and everything in it', inF?.access === 'VIEWER' && inF.nodes.length === 2 && (await getNode(bob, deep.id))?.content === 'deep', JSON.stringify(inF)?.slice(0, 200));
+    check('but nothing outside it', (await api(bob, 'GET', `/api/fs/${secret.id}`)).status === 403 && (await api(bob, 'GET', `/api/fs?parentId=${secret.id}`)).status === 403);
+    check('people it is not shared with cannot', (await api(carol, 'GET', `/api/fs/${deep.id}`)).status === 403 && (await api(carol, 'GET', `/api/fs?parentId=${F.id}`)).status === 403);
+    const viewerTries = await Promise.all([
+      api(bob, 'PATCH', `/api/fs/${fFile.id}`, { content: 'x' }), api(bob, 'PATCH', `/api/fs/${fFile.id}`, { name: 'x' }),
+      api(bob, 'DELETE', `/api/fs/${fFile.id}`), api(bob, 'POST', '/api/fs', { name: 'x', type: 'FILE', parentId: F.id }),
+      api(bob, 'POST', `/api/fs/${fFile.id}/move`, { newParentId: fSub.id }), api(bob, 'GET', `/api/fs/${F.id}/permissions`),
+    ]);
+    check('viewers cannot change, rename, delete, add, move or see who has access', viewerTries.every((r) => r.status === 403), viewerTries.map((r) => r.status).join(' '));
+    const found = (await api(bob, 'GET', `/api/fs?q=deep-${RUN_ID}`)).json?.data?.nodes;
+    check('search finds files inside shared folders', found?.length === 1 && found[0].id === deep.id);
+    check("search never finds others' unshared files", (await api(carol, 'GET', `/api/fs?q=deep-${RUN_ID}`)).json?.data?.nodes?.length === 0 && (await api(bob, 'GET', `/api/fs?q=e2e-private-${RUN_ID}`)).json?.data?.nodes?.length === 0);
+    const who = (await api(alice, 'GET', `/api/fs/${fFile.id}/permissions`)).json?.data;
+    check('the owner sees who has access through a folder, without emails', who?.permissions.length === 0 && who.inherited.length === 1 && who.inherited[0].folder === 'Project' && !JSON.stringify(who).includes('@e2e.test'), JSON.stringify(who));
+
+    // Editing
+    await share(alice, F.id, bob, 'EDITOR');
+    sa.events.length = 0;
+    const bobAdds = await mk(bob, 'from-bob.txt', 'FILE', F.id, 'hi');
+    await sleep(300);
+    check("what a friend adds belongs to the folder's owner, who sees it at once", bobAdds?.ownerId === alice.id && got(sa, 'fs:node_created', (d) => d.node?.id === bobAdds.id).length === 1, JSON.stringify(bobAdds)?.slice(0, 200));
+    const bobEdits = await api(bob, 'PATCH', `/api/fs/${fFile.id}`, { content: 'better plan' });
+    check('editors can change files', bobEdits.status === 200 && (await getNode(alice, fFile.id))?.content === 'better plan', bobEdits.status);
+    check('live updates carry no file contents or private paths', !sa.events.concat(sb.events).some((e) => e.event.startsWith('fs:') && e.data?.node && 'content' in e.data.node) && !JSON.stringify(sb.events).includes('e2e-private'));
+    const bobDeletes = await api(bob, 'DELETE', `/api/fs/${bobAdds.id}`);
+    check("what an editor deletes goes to the owner's Trash", bobDeletes.status === 204 && !!(await inTrash(alice, bobAdds.id)) && !(await inTrash(bob, bobAdds.id)), bobDeletes.status);
+    check('editors cannot delete or move away the shared folder itself', (await api(bob, 'DELETE', `/api/fs/${F.id}`)).status === 403 && (await api(bob, 'POST', `/api/fs/${F.id}/move`, { newParentId: null })).status === 409);
+    const bobOwn = await mk(bob, `own-${RUN_ID}.txt`, 'FILE', null, 'mine');
+    const cross = await api(bob, 'POST', `/api/fs/${bobOwn.id}/move`, { newParentId: F.id });
+    check("files are never moved between two people's files", cross.status === 409 && cross.json.code === 'DIFFERENT_OWNER', cross.text);
+    const intoShared = await api(bob, 'POST', `/api/fs/${bobOwn.id}/copy`, { newParentId: F.id, newName: bobOwn.name });
+    check('they can be copied into a shared folder', intoShared.status === 201 && intoShared.json.data.node.ownerId === alice.id && !!(await getNode(bob, bobOwn.id)), intoShared.text.slice(0, 150));
+    const folderCopy = await api(bob, 'POST', `/api/fs/${F.id}/copy`, { newParentId: null, newName: `mine-${RUN_ID}` });
+    const copyId = folderCopy.json?.data?.node?.id;
+    const copySub = (await api(bob, 'GET', `/api/fs?parentId=${copyId}`)).json?.data?.nodes?.find((n) => n.name === 'sub');
+    check('a shared folder can be copied with everything in it', folderCopy.status === 201 && copySub?.ownerId === bob.id && JSON.stringify(await names(bob, copySub.id)) === JSON.stringify([deep.name]), folderCopy.text.slice(0, 150));
+    check('a folder cannot be copied into itself', (await api(alice, 'POST', `/api/fs/${F.id}/copy`, { newParentId: fSub.id })).status === 400);
+    if (storage) {
+      const upF = (await upload(bob, 'pic.png', 'image/png', png, F.id)).json?.data?.node;
+      check("uploads into a shared folder use the owner's space", upF?.ownerId === alice.id && upF?.storageKey === `${alice.id}/${upF?.id}` && (await download(bob, upF.id)).status === 200, JSON.stringify(upF)?.slice(0, 200));
+    } else skip('uploads into a shared folder', 'SUPABASE_URL is not a local storage stand-in');
+    await api(alice, 'POST', `/api/fs/${deep.id}/move`, { newParentId: secret.id });
+    check('moving a file out of a shared folder ends access to it', (await api(bob, 'GET', `/api/fs/${deep.id}`)).status === 403);
+
+    // Ending access
+    await api(alice, 'DELETE', `/api/fs/${F.id}`);
+    check('a deleted folder disappears from Shared with me', !(await shared(bob)).some((n) => n.id === F.id) && (await api(bob, 'GET', `/api/fs/${fFile.id}`)).status === 404);
+    await api(alice, 'POST', `/api/fs/trash/${F.id}`);
+    check('restoring it brings the sharing back', (await shared(bob)).some((n) => n.id === F.id));
+    sb.events.length = 0;
+    const revoke = await unshare(alice, F.id, bob);
+    await sleep(300);
+    check('access can be taken away, with immediate effect', revoke.status === 204 && (await api(bob, 'GET', `/api/fs/${fFile.id}`)).status === 403 && got(sb, 'fs:shares_changed').length === 1, revoke.status);
+    await share(alice, F.id, bob, 'EDITOR');
+    const leave = await unshare(bob, F.id, bob);
+    check('people can remove something shared with them', leave.status === 204 && !(await shared(bob)).some((n) => n.id === F.id) && (await getNode(alice, F.id))?.name === 'Project', leave.status);
+    check('owners cannot remove their own access', (await unshare(alice, F.id, alice)).status === 404 && (await getNode(alice, F.id))?.name === 'Project');
+
+    // Files sent in chats
+    const sendFile = async (user, target, name, type, bytes) => {
+      const form = new FormData();
+      form.append('file', new Blob([bytes], { type }), name);
+      for (const [k, v] of Object.entries(target)) form.append(k, v);
+      const res = await fetch(BASE + '/api/social/messages', { method: 'POST', body: form, headers: { Cookie: `__bos_session=${user.token}`, Origin: ORIGIN } });
+      return { status: res.status, json: await res.json().catch(() => null) };
+    };
+    const stranger = await sendFile(carol, { receiverId: alice.id }, 'spam.txt', 'text/plain', 'spam');
+    const outsider = await sendFile(carol, { groupId }, 'spam2.txt', 'text/plain', 'spam');
+    check('strangers cannot put files into Shared with me', stranger.status === 403 && outsider.status === 403 && !(await shared(alice)).some((n) => n.owner.id === carol.id) && (await prisma.fsNode.count({ where: { ownerId: carol.id, name: { startsWith: 'spam' } } })) === 0, `${stranger.status} ${outsider.status}`);
+    const sentPng = await sendFile(alice, { receiverId: bob.id }, 'chat.png', 'image/png', png);
+    const pngId = sentPng.json?.message?.attachmentId;
+    const chatDl = await download(bob, pngId);
+    check('a picture sent in a chat can be opened from Shared with me', sentPng.status === 201 && (await shared(bob)).some((n) => n.id === pngId) && chatDl.headers.get('content-type') === 'image/png' && Buffer.from(await chatDl.arrayBuffer()).equals(Buffer.from(png)), sentPng.status);
+    const sentTxt = await sendFile(alice, { receiverId: bob.id }, 'chat.txt', 'text/plain', 'plain ✓');
+    check('sent text stays readable', (await getNode(bob, sentTxt.json?.message?.attachmentId))?.content === 'plain ✓');
+    const twice = await sendFile(alice, { receiverId: bob.id }, 'chat.png', 'image/png', png);
+    check('the same file can be sent twice', twice.status === 201 && twice.json.message.attachmentName === 'chat.png', twice.status);
+
+    // ── Security page ──
+    console.log('\nDevices and password');
+    await clearAuthLimits(redis);
+    const login = async (user, password = user.password, ua = 'Mozilla/5.0 (Windows NT 10.0) Chrome/140.0 Safari/537.36') => {
+      const res = await api(null, 'POST', '/api/auth/login', { email: user.email, password }, { 'User-Agent': ua });
+      return { ...user, token: tokenFrom(res), status: res.status };
+    };
+    const alive = async (user) => (await api(user, 'GET', '/api/auth/me')).status === 200;
+    const bob2 = await login(bob);
+    const sessions = (await api(bob, 'GET', '/api/auth/sessions')).json?.data;
+    const second = sessions?.sessions.find((s) => s.id !== sessions.currentSessionId);
+    check('signed-in devices are listed, without their tokens', sessions?.sessions.length === 2 && /Windows/.test(second?.userAgent) && !JSON.stringify(sessions).includes(bob2.token), JSON.stringify(sessions)?.slice(0, 300));
+    check("nobody can sign out someone else's device", (await api(alice, 'DELETE', `/api/auth/sessions/${second.id}`)).status === 404 && (await alive(bob2)));
+    check('this device is not signed out from the list', (await api(bob, 'DELETE', `/api/auth/sessions/${sessions.currentSessionId}`)).status === 400);
+    const sb2 = await connect(bob2);
+    const endOne = await api(bob, 'DELETE', `/api/auth/sessions/${second.id}`);
+    await sleep(300);
+    check('one device can be signed out, at once', endOne.status === 200 && !(await alive(bob2)) && got(sb2, 'session:ended').length === 1 && !sb2.connected, endOne.status);
+    check('this device stays signed in and connected', (await alive(bob)) && sb.connected && got(sb, 'session:ended').length === 0);
+    const bob3 = await login(bob); const bob4 = await login(bob);
+    const endOthers = await api(bob, 'DELETE', '/api/auth/sessions');
+    check('all other devices can be signed out', endOthers.json?.data?.ended === 2 && !(await alive(bob3)) && !(await alive(bob4)) && (await alive(bob)), endOthers.text);
+
+    const change = (user, currentPassword, newPassword) => api(user, 'POST', '/api/auth/change-password', { currentPassword, newPassword });
+    const bob5 = await login(bob);
+    const changed = crypto.randomBytes(12).toString('hex');
+    const wrong = await change(bob, 'not-my-password', changed);
+    check('changing the password needs the current one', wrong.status === 400 && /current password is not correct/.test(wrong.text), wrong.text);
+    check('short and unchanged passwords are refused', (await change(bob, bob.password, 'short')).status === 400 && (await change(bob, bob.password, bob.password)).status === 400);
+    check('it needs a signed-in user', (await change({ token: 'nope' }, bob.password, changed)).status === 401);
+    const okChange = await change(bob, bob.password, changed);
+    check('changing it signs out the other devices, not this one', okChange.status === 200 && okChange.json.data.ended === 1 && !(await alive(bob5)) && (await alive(bob)), okChange.text);
+    check('only the new password works afterwards', (await login(bob)).status === 401 && (await login(bob, changed)).status === 200);
+    let limited = 0;
+    for (let i = 0; i < 12 && !limited; i++) if ((await change(bob, 'guess', changed)).status === 429) limited = i + 1;
+    check('guessing the current password is limited', limited > 0 && (await change(alice, 'guess', changed)).status === 400, limited);
+    await clearAuthLimits(redis);
+
     // ── Deactivated users ──
     console.log('\nDeactivation');
     await api(carol, 'GET', '/api/social/collab'); // starts the 5-minute trust window
@@ -569,8 +772,8 @@ async function cleanup(prisma, redis, users) {
     const again = await api(null, 'POST', '/api/auth/reset-password', { token: rawToken, password: newPassword });
     check('a used token cannot be used again', again.status === 400, again.status);
     check('every open token of the account is used up', (await prisma.passwordResetToken.count({ where: { userId: carol.id, usedAt: null } })) === 0);
-    const login = await api(null, 'POST', '/api/auth/login', { email: carolEmail, password: newPassword });
-    check('the new password logs in', login.status === 200, login.status);
+    const relogin = await api(null, 'POST', '/api/auth/login', { email: carolEmail, password: newPassword });
+    check('the new password logs in', relogin.status === 200, relogin.status);
     const expiredRaw = crypto.randomBytes(32).toString('hex');
     await prisma.passwordResetToken.create({ data: { userId: carol.id, token: sha(expiredRaw), expiresAt: new Date(Date.now() - 1000) } });
     const expired = await api(null, 'POST', '/api/auth/reset-password', { token: expiredRaw, password: 'Another-pass-123!' });

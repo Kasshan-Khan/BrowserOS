@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { isTextFile, decodeText, isInlineSafe, viewerKind, contentDisposition } from '../lib/files';
+import { isTextFile, decodeText, isInlineSafe, viewerKind, contentDisposition, opensInViewer, formatBytes } from '../lib/files';
+import { decodeDataUrl } from '../lib/data-url';
 
 test('text files are recognised by type or extension', () => {
   assert.equal(isTextFile('notes.txt', 'text/plain'), true);
@@ -39,4 +40,23 @@ test('content disposition survives any file name', () => {
   assert.ok(!/[\r\n]/.test(tricky));
   assert.ok(tricky.startsWith('attachment; filename="'));
   assert.ok(tricky.includes(`filename*=UTF-8''${encodeURIComponent('é"\\\r\n.txt')}`));
+});
+
+test('files sent in chats open in the viewer, text in the editor', () => {
+  assert.equal(opensInViewer({ name: 'photo.png', mimeType: 'image/png', storageKey: null }), true);
+  assert.equal(opensInViewer({ name: 'notes.txt', mimeType: 'text/plain', storageKey: null }), false);
+  assert.equal(opensInViewer({ name: 'New File.txt', mimeType: null, storageKey: null }), false);
+  assert.equal(opensInViewer({ name: 'big.txt', mimeType: 'text/plain', storageKey: 'user/node' }), true); // too large for the database
+});
+
+test('data: URLs decode to their bytes, other text does not', () => {
+  assert.deepEqual([...decodeDataUrl('data:image/png;base64,iVBOR/8=')!], [0x89, 0x50, 0x4e, 0x47, 0xff]);
+  assert.equal(decodeDataUrl('hello'), null);
+  assert.equal(decodeDataUrl('data:text/plain,hello'), null);
+});
+
+test('sizes are readable', () => {
+  assert.equal(formatBytes(0), '0 B');
+  assert.equal(formatBytes(1536), '1.5 KB');
+  assert.equal(formatBytes(100 * 1024 * 1024), '100 MB');
 });

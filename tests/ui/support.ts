@@ -80,3 +80,21 @@ export async function desktopFolder(page: Page): Promise<{ id: string }> {
   }).toPass();
   return found!;
 }
+
+/** Makes two signed-in users friends. */
+export async function befriend(from: Page, to: Page, toUsername: string) {
+  const headers = { Origin: new URL(from.url()).origin };
+  const sent = await from.request.post('/api/social/friends', { data: { username: toUsername }, headers });
+  expect(sent.ok(), await sent.text()).toBeTruthy();
+  const { friendship } = await sent.json();
+  const accepted = await to.request.patch('/api/social/friends', { data: { friendshipId: friendship.id, action: 'ACCEPT' }, headers });
+  expect(accepted.ok(), await accepted.text()).toBeTruthy();
+}
+
+/** Opens File Explorer from the taskbar. */
+export async function openExplorer(page: Page) {
+  await page.getByRole('toolbar', { name: 'Taskbar' }).getByRole('button', { name: 'File Explorer' }).click();
+  const explorer = page.getByRole('dialog', { name: 'File Explorer' });
+  await expect(explorer.getByText('home', { exact: true })).toBeVisible();
+  return explorer;
+}

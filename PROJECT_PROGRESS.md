@@ -32,6 +32,9 @@
 - `POST /api/auth/reset-password` — Password reset: emailed through Brevo's HTTPS API (`BREVO_API_KEY`, no domain needed; Render free blocks SMTP), sent without delaying the response (no account enumeration by timing); only a SHA-256 hash of the token is stored; one open link per account, 1 hour, single use, all links and sessions revoked on reset; links never logged in production
 - `GET/DELETE /api/auth/sessions` — List signed-in devices / sign out all others
 - `DELETE /api/auth/sessions/:sessionId` — Sign out one device; its open tabs go to the login page at once
+- `POST /api/auth/guest` — "Try it": a guest desktop with sample files for 24 hours (10 per address and day, 200 at a time)
+- `POST /api/auth/guest/keep` — Turns the guest desktop into an account; files, windows and settings stay
+- Guests have 3 MB for text (no uploads) and cannot use the web proxy, or send or receive friend requests; they are deleted at sign-out or by the clean-up
 - `POST /api/auth/change-password` — Needs the current password (attempts limited per user); signs out the other devices and voids open reset links
 - HTTP-only secure cookies
 - Redis sliding-window rate limiting on auth endpoints, keyed by an IP forged headers cannot change (Cloudflare's `CF-Connecting-IP` from Render's proxy only; IPv6 per /64)
@@ -72,6 +75,9 @@
 - `POST /api/fs/:nodeId/copy` — Copy a file, or a folder with its contents (up to 200 items)
 - `GET/POST/DELETE /api/fs/:nodeId/permissions` — See, give (friends only, view or edit) and take away access
 - `POST /api/fs/upload` — Upload (10 MB): text into the database, other files into Supabase Storage (100 MB per user)
+- `GET /api/fs/:nodeId/versions`, `GET/POST /api/fs/:nodeId/versions/:versionId` — Earlier contents: list, read, restore (30 per file, 2 MB each, 25 MB per user)
+- `GET/POST /api/fs/:nodeId/comments`, `PATCH/DELETE …/comments/:commentId` — Comments on documents
+- `GET /api/fs/files?folderId=` — The text files of a folder and its subfolders, for running programs (200 files, 3 MB)
 - `GET /api/fs/:nodeId/download` — File bytes after a permission check; only images, PDF, audio, video and plain text inline, everything else as a download; no scripts (CSP)
 - Self-referential tree in PostgreSQL
 - Soft delete with `deletedAt` timestamp: everything deleted together is one Trash item and is restored together; removed for good after 30 days, stored objects included (cleanup every 6 hours, one server at a time)
@@ -85,8 +91,10 @@
 - **File Explorer** — Grid/list view, breadcrumb navigation, create/rename/delete, context menu, drag and drop, uploads, live refresh, Share… dialog, "Shared with me"
 - **Trash** — Restore, Delete forever, Empty Trash, days left for each item
 - **File Viewer** — Uploaded images, PDFs, audio and video (opened from files; hidden from the app list)
-- **Terminal** — Full VFS-backed shell: pwd, ls, cd, mkdir, touch, rm, cat, mv, cp, clear, history
-- **Text Editor** — Line numbers, auto-save (1.5s debounce), Ctrl+S, Save As, dirty indicator, view-only mode for shared files
+- **Terminal** — Shell on the VFS with pipes, redirects, `&&`/`||`, wildcards, Tab completion, history and Ctrl+C; runs programs (`python`, `node`)
+- **Documents** — Tiptap editor on a Yjs document: formatting, tables, checklists, live cursors, comments, version history, export and print
+- **Code** — CodeMirror editor with a file tree; runs Python (Pyodide) and JavaScript/TypeScript in the browser, previews web pages
+- **Text Editor** — Line numbers, auto-save (1.5s debounce), Ctrl+S, Save As, dirty indicator, view-only mode for shared files, version history
 - **Notes** — Sidebar note list, rich text editing, auto-title from content
 - **Calculator** — Full arithmetic with operator chaining and history
 - **Settings** — Wallpaper picker, taskbar pin/unpin, account info, security (signed-in devices, change password), about section
@@ -104,6 +112,7 @@
 - `useDesktopLayoutPersistence` — debounced layout sync
 - Collab Editor on a Yjs CRDT: small updates per edit, simultaneous edits merge; per-session update log in Redis (compacted), late joiners get the merged document, offline edits resync on reconnect
 - Collab saving: any session member saves via `PUT /api/social/collab`, which writes the server's merged document to the owner's file (owner can be offline; invitees get no direct file access)
+- Documents sync over `doc:*` events: edits go to a Redis list first and are merged into the file every few seconds; access changes apply to open documents at once; unsaved edits are written when the server stops
 - Collab sessions indexed per user in Redis (`collab:user:{id}:sessions`) instead of scanning all keys with `KEYS`
 
 ### Phase 8 — Search ✅
@@ -125,6 +134,7 @@
 - Cached sessions re-checked against the database every 5 minutes: deleted sessions and deactivated users are signed out, and their open sockets disconnected
 - Expired-session redirect loop fixed (`/login?session_expired=1` clears the stale cookie)
 - Browser proxy: login required, internal/private addresses blocked on every redirect hop (SSRF), proxied pages sandboxed (`CSP: sandbox`), upstream headers allowlisted
+- Users' programs run in a hidden frame with an opaque origin and a worker inside it: no session, no API and no network except the Python download (CSP). Web previews also get an opaque origin, but may load things from the web, like any page
 - Socket.IO authorization: origin check on connect, group/collab room membership checks, call signaling only between friends or group members, sender IDs set by the server
 - Socket handlers registered before async setup (no lost events after connect) and crash-safe (errors logged, never unhandled)
 - Audit log on all auth, FS, desktop events
@@ -145,11 +155,13 @@
 - [x] File upload support (Supabase Storage for binary files)
 - [x] Drag-and-drop between File Explorer and desktop
 - [x] Phone layout
-- [x] End-to-end tests: `npm run test:e2e` (HTTP and Socket.IO, 166 checks, runs in CI with a Supabase Storage stand-in)
-- [x] Browser UI tests: `npm run test:ui` (Playwright in Chromium: auth, windows, File Explorer, drag and drop, Trash, sharing, Security page, phone layout; runs in CI)
+- [x] End-to-end tests: `npm run test:e2e` (HTTP and Socket.IO, 216 checks, runs in CI with a Supabase Storage stand-in)
+- [x] Browser UI tests: `npm run test:ui` (Playwright in Chromium: auth, windows, File Explorer, drag and drop, Trash, sharing, documents, Code app and Terminal, guest desktops, Security page, phone layout; runs in CI)
 - [x] Load test: `npm run test:load` (one server on a laptop: 1,000 active users work well, the limit is between 1,250 and 1,750 and is the processor; guide and recorded evidence in `tests/load`; not run in CI)
+- [x] Documents with comments, version history, the Code app, a real Terminal, guest desktops
+- [ ] AI assistant (planned)
 - [x] Trash with restore, file sharing between friends, Security page in Settings
-- [ ] Unit tests for VFS logic and auth (security guards, collab merge logic, window store, VFS repair, access and Trash rules, upload rules and email settings are covered: `npm test`)
+- [ ] Unit tests for VFS logic and auth (security guards, collab merge logic, window store, VFS repair, access and Trash rules, version rules, documents, Terminal commands, program runner, upload rules and email settings are covered: `npm test`)
 - [ ] Docker production image
 
 ---
@@ -157,6 +169,7 @@
 ## Known Issues
 
 - Docker Desktop has an I/O error on this machine — restart Docker Desktop to fix
+- Python needs a recent browser for `input()` (JavaScript Promise Integration: Chrome and Edge 137 or later). Tested in Chrome and Edge only, not in Firefox or Safari
 - argon2 native bindings require `npm install --ignore-scripts=false` in a clean environment
 - Free Supabase projects pause after a week without activity and deploys then fail with `P1001`; keep an uptime monitor on `/api/health`
 - Render has no IPv6: `DATABASE_URL` must use the Supabase Session pooler, not the direct `db.<ref>.supabase.co` host
@@ -217,6 +230,18 @@
 **Decision:** Everything removed by one delete gets the same `deletedAt`; the Trash shows the top item and restores or removes the whole batch. After 30 days stored objects are deleted first, then the rows.
 **Rationale:** No extra table, and a file deleted earlier on its own does not come back with its folder. If storage fails, the rows stay and the next cleanup tries again.
 
+### ADR-014: Documents as Yjs state in the file
+**Decision:** A document's file holds its whole Yjs state plus the plain text. Edits go to a Redis list and are merged into the file in the background.
+**Rationale:** Merging the same edits twice, or in another order, gives the same document, so saving is safe to repeat and needs no single owner. The plain text keeps the Terminal and previews simple.
+
+### ADR-015: Programs run in the browser, not on the server
+**Decision:** Python (Pyodide) and JavaScript run in a worker inside an opaque-origin frame. Python is loaded from the jsDelivr CDN.
+**Rationale:** Running strangers' code on the server needs strong isolation and processor time the free plan does not have. In the browser each person uses their own computer and can reach only their own files.
+
+### ADR-016: Guests are ordinary users with an end date
+**Decision:** "Try it" creates a normal user row with `guestUntil`; keeping the desktop clears it.
+**Rationale:** Every app works without special cases, and keeping the desktop moves nothing. The few actions that reach other people or websites are refused for guests on the server.
+
 ---
 
 ## Commit History
@@ -236,6 +261,8 @@
 | GET/DELETE | /api/auth/sessions | List devices / sign out the others |
 | DELETE | /api/auth/sessions/[sessionId] | Sign out one device |
 | POST | /api/auth/change-password | Change password |
+| POST | /api/auth/guest | Start a guest desktop |
+| POST | /api/auth/guest/keep | Turn it into an account |
 | GET/PUT | /api/desktop/layout | Desktop layout |
 | GET/PUT/DELETE | /api/desktop/windows | Window states |
 | GET/POST | /api/fs | List/create nodes |
@@ -246,6 +273,11 @@
 | POST/DELETE | /api/fs/trash/[nodeId] | Restore / delete forever |
 | GET | /api/fs/shared | Shared with me |
 | GET/POST/DELETE | /api/fs/[nodeId]/permissions | RBAC |
+| GET | /api/fs/[nodeId]/versions | Earlier versions |
+| GET/POST | /api/fs/[nodeId]/versions/[versionId] | Read / restore one |
+| GET/POST | /api/fs/[nodeId]/comments | Document comments |
+| PATCH/DELETE | /api/fs/[nodeId]/comments/[commentId] | Resolve / delete one |
+| GET | /api/fs/files | Text files of a folder, for programs |
 | GET | /api/search | Unified search |
 | GET | /api/admin/audit | Audit logs (admin) |
 | GET | /api/health | Database + Redis status (public) |

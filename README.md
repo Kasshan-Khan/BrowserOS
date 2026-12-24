@@ -5,6 +5,10 @@ A production-grade, web-based operating system built with Next.js 15, TypeScript
 ## 🚀 Features
 
 - **Authentication & Security** — Secure session-based auth with Argon2id hashing, password-reset emails (Brevo; single-use, hashed, 1-hour links), HTTP-only cookies, Origin-checked CSRF protection, sliding sessions (re-checked against the database every 5 minutes, so deactivated users are signed out), and sliding-window rate limiting. The built-in web browser's proxy requires login, blocks internal network addresses (SSRF protection) and sandboxes every proxied page.
+- **Try it without an account** — One click opens a guest desktop with sample files. It is deleted after 24 hours or at sign-out, unless the guest chooses "Keep my desktop" and turns it into an account with everything on it. Guests cannot upload, browse the web or contact other people.
+- **Documents** — Formatted documents with headings, lists, checklists, tables, links and comments. Several people can write in one document at the same time and see each other's cursors. Export as a web page or print to PDF.
+- **Version history** — Earlier contents of text files and documents are kept automatically (up to 30 per file). Look at any of them and restore it.
+- **Code & running programs** — A code editor with a file tree that runs Python and JavaScript/TypeScript in your browser and previews web pages. Programs can use the other files in their folder, ask for input and save new files.
 - **Desktop Environment** — Wallpaper themes, desktop icons, right-click context menus, drag-and-drop positioning, and persistent layout synced across devices. Files in `/home/Desktop` appear on the desktop; drag files between the desktop and File Explorer (onto folders, the open folder or its breadcrumbs) to move them.
 - **Phones** — On small screens apps open full screen, the desktop becomes a home screen of apps and Desktop files, and the taskbar switches apps (🏠 returns home).
 - **Window Manager** — Resizable, draggable, multi-instance windows with z-index stacking and macOS-style traffic light controls.
@@ -13,7 +17,8 @@ A production-grade, web-based operating system built with Next.js 15, TypeScript
 - **Sharing** — Right-click a file or folder and choose Share… to let friends view or edit it. They find it in "Shared with me", and changes and access updates appear live on both sides.
 - **Security settings** — See the devices signed in to your account, sign out one or all others at once, and change your password.
 - **Uploads** — Upload from File Explorer or drop files from your computer onto the desktop or a folder (up to 10 MB each). Text files stay editable; images, PDFs, audio and video are stored in a private Supabase Storage bucket and open in the File Viewer.
-- **Built-in Applications** — File Explorer, Terminal, Text Editor, Notes, Calculator, Settings, Trash.
+- **Terminal** — Works on your files with pipes, redirects, wildcards, Tab completion and history, and runs programs (`python main.py`, `node app.js`).
+- **Built-in Applications** — File Explorer, Documents, Code, Terminal, Text Editor, Notes, Calculator, Settings, Trash.
 - **Messaging & Socials** — Real-time messaging, group chats, friends lists, typing indicators, and online/offline presence status.
 - **Video & Voice Calls (WebRTC)** — Peer-to-peer encrypted video, voice, and screen-sharing using custom WebRTC signaling.
 - **Collab Editor** — Real-time collaborative text editing backed by a Yjs CRDT, so simultaneous edits from several users merge instead of overwriting each other. Any participant's edits are saved to the file, even when its owner is offline.
@@ -73,7 +78,7 @@ npm run prisma:seed
 npm run dev
 ```
 
-Run the unit tests (security guards, collaborative-editing merge logic, window manager, file-system repair, sharing and Trash rules):
+Run the unit tests (security guards, collaborative-editing merge logic, documents, version rules, Terminal commands, program runner, window manager, file-system repair, sharing and Trash rules):
 
 ```bash
 npm test
@@ -85,7 +90,7 @@ Run the end-to-end suite against a running local server (`npm run build && npm s
 npm run test:e2e
 ```
 
-Run the browser UI tests (Playwright, Chromium) against the same running server: sign-up and login, opening apps and windows, File Explorer, drag and drop between the desktop and File Explorer, the Trash, sharing between two users, the Security page, and the phone layout. Install the browser once with `npx playwright install chromium`; the same localhost-only rule applies:
+Run the browser UI tests (Playwright, Chromium) against the same running server: sign-up and login, opening apps and windows, File Explorer, drag and drop between the desktop and File Explorer, the Trash, sharing between two users, documents, the Code app and Terminal, guest desktops, the Security page, and the phone layout. Install the browser once with `npx playwright install chromium`; the same localhost-only rule applies:
 
 ```bash
 npm run test:ui
@@ -151,6 +156,8 @@ Add the following Environment Variables in your Render dashboard:
 
 The last five are optional. Without Brevo, reset emails are not sent; without Supabase Storage, only text files can be uploaded.
 
+Python is downloaded by each visitor's browser from the jsDelivr CDN (about 6 MB, then cached), so running programs costs the server nothing.
+
 Save and deploy! BrowserOS will boot up, connect to your cloud databases, and accept real-time WebSocket connections. See [Load test](#load-test) for how many users to expect.
 
 ### Changing the database schema
@@ -189,5 +196,6 @@ browseros/
 ├── store/             # Zustand global state slices
 ├── types/             # Shared TypeScript types
 ├── registry/          # Application plugin registry
+├── public/sandbox/    # Isolated pages that run users' programs and web previews
 └── prisma/            # Prisma schema, migrations, and seed
 ```

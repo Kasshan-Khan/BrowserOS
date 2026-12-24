@@ -4,6 +4,7 @@ import { Suspense, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import Link from 'next/link';
 import { useAuthStore } from '@/store/auth.store';
+import { TryButton } from '@/components/guest/TryButton';
 
 function LoginForm() {
   const router = useRouter();
@@ -140,6 +141,7 @@ function LoginForm() {
           Create one
         </Link>
       </p>
+      <TryButton onError={setError} />
     </div>
   );
 }

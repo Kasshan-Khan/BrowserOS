@@ -2,7 +2,7 @@ import { prisma } from '@/lib/db';
 import { accessChain, assertPermission, PermissionError } from '@/lib/rbac';
 import { canRemove, levelFromChain, type AccessLevel } from '@/lib/vfs/access';
 import { VfsError } from '@/lib/vfs/errors';
-import { assertSpace } from '@/lib/vfs/quota';
+import { assertGuestSpace, assertSpace } from '@/lib/vfs/quota';
 import { saveContent } from '@/lib/vfs/versions';
 import { isDocument } from '@/lib/docs/format';
 import { saveDocument } from '@/lib/docs/store';
@@ -88,6 +88,7 @@ export async function createNode({
   if (existing) throw new VfsError(`A file named "${name}" already exists here`, 409);
 
   const size = content ? Buffer.byteLength(content, 'utf8') : 0;
+  await assertGuestSpace(ownerId, size, { newItem: true });
 
   return prisma.fsNode.create({
     data: {

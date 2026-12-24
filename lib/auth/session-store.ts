@@ -1,6 +1,7 @@
 import 'server-only';
 import { redis, RedisKeys, TTL } from '@/lib/redis';
 import { prisma } from '@/lib/db';
+import type { User } from '@prisma/client';
 import type { SessionPayload } from '@/types/auth';
 
 // Push the DB expiry forward at most once per hour per session.
@@ -8,6 +9,21 @@ const DB_TOUCH_INTERVAL_SECONDS = 3600;
 // Re-check a cached session against the database at most this often, so a
 // deactivated user or a deleted session stops working within this time.
 export const SESSION_RECHECK_SECONDS = 300;
+
+export type SessionUser = Pick<User, 'id' | 'email' | 'username' | 'displayName' | 'role' | 'avatarUrl' | 'guestUntil'>;
+
+export const sessionPayload = (user: SessionUser, sessionId: string): SessionPayload => ({
+  userId: user.id,
+  sessionId,
+  email: user.email,
+  username: user.username,
+  displayName: user.displayName,
+  role: user.role,
+  avatarUrl: user.avatarUrl,
+  guestUntil: user.guestUntil?.toISOString() ?? null,
+});
+
+const guestIsOver = (guestUntil: string | Date | null | undefined) => !!guestUntil && new Date(guestUntil) < new Date();
 
 /** Everything Redis keeps about one session. */
 export const sessionCacheKeys = (token: string) => [RedisKeys.session(token), touchKey(token), checkKey(token)];
@@ -29,7 +45,7 @@ export async function resolveSessionToken(token: string): Promise<SessionPayload
   const cached = await redis.get(RedisKeys.session(token));
   if (cached) {
     const payload = JSON.parse(cached) as SessionPayload;
-    if (!(await isStillValidInDb(token, payload))) return null;
+    if (guestIsOver(payload.guestUntil) || !(await isStillValidInDb(token, payload))) return null;
     await redis.expire(RedisKeys.session(token), TTL.SESSION);
     await touchDbSession(token, payload);
     return payload;
@@ -40,19 +56,11 @@ export async function resolveSessionToken(token: string): Promise<SessionPayload
     include: { user: true },
   });
 
-  if (!session || session.expiresAt < new Date() || !session.user.isActive) {
+  if (!session || session.expiresAt < new Date() || !session.user.isActive || guestIsOver(session.user.guestUntil)) {
     return null;
   }
 
-  const payload: SessionPayload = {
-    userId: session.user.id,
-    sessionId: session.id,
-    email: session.user.email,
-    username: session.user.username,
-    displayName: session.user.displayName,
-    role: session.user.role,
-    avatarUrl: session.user.avatarUrl,
-  };
+  const payload = sessionPayload(session.user, session.id);
 
   await redis.setex(RedisKeys.session(token), TTL.SESSION, JSON.stringify(payload));
   await redis.sadd(RedisKeys.sessionsByUser(payload.userId), token);
@@ -69,7 +77,8 @@ export async function isSessionTokenValid(token: string): Promise<boolean> {
   if (!token) return false;
   const cached = await redis.get(RedisKeys.session(token));
   if (!cached) return false;
-  return isStillValidInDb(token, JSON.parse(cached) as SessionPayload);
+  const payload = JSON.parse(cached) as SessionPayload;
+  return !guestIsOver(payload.guestUntil) && isStillValidInDb(token, payload);
 }
 
 /**

@@ -3,6 +3,7 @@ import { assertPermission } from '@/lib/rbac';
 import { VfsError } from '@/lib/vfs/errors';
 import { isDocument } from '@/lib/docs/format';
 import { restoreDocument } from '@/lib/docs/restore';
+import { assertGuestSpace } from '@/lib/vfs/quota';
 import { MAX_HISTORY_BYTES, MAX_VERSIONS, MAX_VERSION_BYTES, shouldKeepVersion } from '@/lib/vfs/version-rules';
 import type { FsNode } from '@prisma/client';
 
@@ -16,14 +17,16 @@ export async function saveContent(
   userId: string,
   /**
    * keepCurrent: always make a version. merged: the new content contains other
-   * people's edits, nothing was replaced.
+   * people's edits, nothing was replaced. spaceChecked: the caller did that.
    */
-  { keepCurrent = false, merged = false } = {},
+  { keepCurrent = false, merged = false, spaceChecked = false } = {},
 ): Promise<FsNode> {
   if (content === node.content) return node;
 
   const now = new Date();
   const data = { content, size: Buffer.byteLength(content, 'utf8'), contentAt: now, contentById: userId };
+  const growth = data.size - (keepCurrent ? 0 : node.size);
+  if (growth > 0 && !spaceChecked) await assertGuestSpace(node.ownerId, growth);
 
   if (!keepCurrent && !(await worthKeeping(node, merged ? node.contentById : userId, now))) {
     return prisma.fsNode.update({ where: { id: node.id }, data });

@@ -25,6 +25,7 @@ export function DesktopProviders({ session, children }: Props) {
       displayName: session.displayName,
       role: session.role,
       avatarUrl: session.avatarUrl,
+      guestUntil: session.guestUntil,
     });
 
     // Register apps (idempotent)

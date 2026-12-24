@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSession } from '@/lib/auth/session';
+import { guestRefusal } from '@/lib/auth/guest';
 import { assertPublicUrl, UnsafeUrlError } from '@/lib/security/ssrf';
 
 export const dynamic = 'force-dynamic';
@@ -100,6 +101,8 @@ async function fetchWithSafeRedirects(start: URL, signal: AbortSignal): Promise<
 export async function GET(request: NextRequest) {
   const session = await getSession();
   if (!session) return textResponse('Unauthorized', 401);
+  const refusal = guestRefusal(session, 'Websites');
+  if (refusal) return textResponse(refusal, 403);
 
   const urlParam = request.nextUrl.searchParams.get('url');
   if (!urlParam) return textResponse('Missing url parameter', 400);

@@ -2,7 +2,7 @@ import './env';
 import { createServer } from 'http';
 import next from 'next';
 import { initSocketIO } from './lib/socket/server';
-import { scheduleTrashCleanup } from './lib/vfs/cleanup';
+import { scheduleCleanup } from './lib/cleanup';
 import { savePendingDocuments } from './lib/docs/store';
 import { CLIENT_IP_HEADER, clientIpFrom, isPrivateAddress } from './lib/client-ip';
 
@@ -50,7 +50,7 @@ app.prepare().then(() => {
     }
 
     console.log(`> Socket.IO attached`);
-    scheduleTrashCleanup();
+    scheduleCleanup();
   });
 
   // Render stops the old server with SIGTERM on every deploy: first put the

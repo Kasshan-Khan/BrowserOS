@@ -68,7 +68,7 @@ export async function saveDocument(nodeId: string, { keepCurrent = false } = {})
     }
     const { state, text } = mergeDocument(stateOf(node), updates);
     const editor = (await redis.get(docKeys.editor(nodeId))) ?? node.ownerId;
-    const saved = await saveContent(node, serializeDocument(state, text), editor, { keepCurrent, merged: true });
+    const saved = await saveContent(node, serializeDocument(state, text), editor, { keepCurrent, merged: true, spaceChecked: true });
     // Only what was read above: newer edits stay in the list
     await redis.ltrim(docKeys.updates(nodeId), updates.length, -1);
     return saved === node ? null : saved;

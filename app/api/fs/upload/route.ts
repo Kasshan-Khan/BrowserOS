@@ -1,12 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSession } from '@/lib/auth/session';
+import { guestRefusal } from '@/lib/auth/guest';
 import { createNode, nodeFor, writableFolder } from '@/lib/vfs';
 import { audienceOf, notifyNode } from '@/lib/vfs/notify';
 import { assertSpace } from '@/lib/vfs/quota';
 import { prisma } from '@/lib/db';
 import { audit } from '@/lib/audit';
 import { Events } from '@/lib/socket/server';
-import { created, badRequest, unauthorized, handleApiError, getClientIp } from '@/lib/api';
+import { created, badRequest, forbidden, unauthorized, handleApiError, getClientIp } from '@/lib/api';
 import { isStorageConfigured, putObject } from '@/lib/storage';
 import { MAX_UPLOAD_BYTES, MAX_TEXT_BYTES, isTextFile, decodeText } from '@/lib/files';
 
@@ -17,6 +18,8 @@ const tooLarge = (error: string) => NextResponse.json({ ok: false, error }, { st
 export async function POST(request: NextRequest) {
   const session = await getSession();
   if (!session) return unauthorized();
+  const refusal = guestRefusal(session, 'Uploads');
+  if (refusal) return forbidden(refusal);
 
   // Refuse oversized bodies before reading them into memory
   const length = Number(request.headers.get('content-length'));

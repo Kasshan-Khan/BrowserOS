@@ -1,5 +1,6 @@
 import { NextRequest } from 'next/server';
 import { prisma } from '@/lib/db';
+import { takenReason } from '@/lib/auth/availability';
 import { hashPassword } from '@/lib/auth/password';
 import { createSession, setSessionCookie } from '@/lib/auth/session';
 import { checkRateLimit, rateLimitHeaders } from '@/lib/auth/rate-limit';
@@ -22,21 +23,8 @@ export async function POST(request: NextRequest) {
     const input = signupSchema.parse(body);
 
     // Check for existing user
-    const existingEmail = await prisma.user.findUnique({
-      where: { email: input.email },
-      select: { id: true },
-    });
-    if (existingEmail) {
-      return badRequest('An account with this email already exists');
-    }
-
-    const existingUsername = await prisma.user.findUnique({
-      where: { username: input.username },
-      select: { id: true },
-    });
-    if (existingUsername) {
-      return badRequest('This username is already taken');
-    }
+    const taken = await takenReason(input);
+    if (taken) return badRequest(taken);
 
     // Hash password
     const passwordHash = await hashPassword(input.password);

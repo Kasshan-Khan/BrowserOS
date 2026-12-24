@@ -14,6 +14,7 @@ import {
   loadCollabState,
   MAX_UPDATE_BYTES,
 } from '@/lib/collab/store';
+import { isGuest } from '@/lib/auth/guest';
 import { initDocs, registerDocHandlers } from '@/lib/socket/docs';
 
 // ─── Global singleton ─────────────────────────────────────────────────────────
@@ -231,6 +232,7 @@ export function initSocketIO(httpServer: HTTPServer): SocketIOServer {
       socket.data.userId = session.userId;
       socket.data.username = session.username;
       socket.data.displayName = session.displayName;
+      socket.data.isGuest = isGuest(session);
       socket.data.sessionId = session.sessionId;
       socket.data.sessionToken = sessionToken;
 

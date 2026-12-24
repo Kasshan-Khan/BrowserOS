@@ -9,6 +9,7 @@ import { useAuthStore } from '@/store/auth.store';
 import { useRouter } from 'next/navigation';
 import { Clock } from './Clock';
 import { SystemTray } from './SystemTray';
+import { GuestBadge } from '@/components/guest/GuestBadge';
 import { useIsMobile } from '@/hooks/useIsMobile';
 
 export function Taskbar() {
@@ -143,6 +144,8 @@ export function Taskbar() {
         })}
 
       <div className="flex-1" />
+
+      <GuestBadge />
 
       {/* System tray */}
       <SystemTray />

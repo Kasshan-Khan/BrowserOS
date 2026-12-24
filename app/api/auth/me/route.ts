@@ -18,6 +18,7 @@ export async function GET() {
         avatarUrl: true,
         isActive: true,
         createdAt: true,
+        guestUntil: true,
       },
     });
 

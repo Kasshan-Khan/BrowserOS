@@ -11,6 +11,7 @@ export function SystemTray() {
   const [showMenu, setShowMenu] = useState(false);
 
   async function handleLogout() {
+    if (user?.guestUntil && !window.confirm('Signing out deletes this guest desktop and its files. Sign out anyway?')) return;
     try {
       await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' });
       logout();
@@ -52,7 +53,7 @@ export function SystemTray() {
               {user?.displayName}
             </p>
             <p className="text-xs" style={{ color: '#6c7086' }}>
-              {user?.email}
+              {user?.guestUntil ? 'Guest desktop' : user?.email}
             </p>
           </div>
 

@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/db';
 import { getSession } from '@/lib/auth/session';
+import { guestRefusal } from '@/lib/auth/guest';
 import { emitMessengerEvent, Events } from '@/lib/socket/server';
 import { z } from 'zod';
 
@@ -54,6 +55,9 @@ export async function POST(request: NextRequest) {
   try {
     const session = await getSession();
     if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+    // Messages, calls, sharing and AirDrop all need a friend first
+    const refusal = guestRefusal(session, 'Friends');
+    if (refusal) return NextResponse.json({ error: refusal }, { status: 403 });
     const body = await request.json();
     const { username } = sendRequestSchema.parse(body);
 
@@ -66,7 +70,7 @@ export async function POST(request: NextRequest) {
       where: { username },
     });
 
-    if (!targetUser) {
+    if (!targetUser || targetUser.guestUntil) {
       return NextResponse.json({ error: 'User not found' }, { status: 404 });
     }
 

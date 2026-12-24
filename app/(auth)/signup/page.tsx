@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import { useAuthStore } from '@/store/auth.store';
+import { TryButton } from '@/components/guest/TryButton';
 
 export default function SignupPage() {
   const router = useRouter();
@@ -120,6 +121,7 @@ export default function SignupPage() {
           Sign in
         </Link>
       </p>
+      <TryButton onError={setGlobalError} />
     </div>
   );
 }

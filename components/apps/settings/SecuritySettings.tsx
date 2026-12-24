@@ -55,6 +55,7 @@ export function SecuritySettings() {
     }
   }
 
+  const isGuest = useAuthStore((s) => !!s.user?.guestUntil);
   const list = [...(sessions ?? [])].sort((a, b) =>
     a.id === currentId ? -1 : b.id === currentId ? 1 : b.lastSeenAt.localeCompare(a.lastSeenAt));
 
@@ -62,7 +63,9 @@ export function SecuritySettings() {
     <div className="space-y-8 max-w-xl">
       <h2 className="text-lg font-semibold">Security</h2>
 
-      <PasswordForm onChanged={load} />
+      {isGuest
+        ? <p className="text-sm" style={{ color: '#a6adc8' }}>This is a guest desktop. Choose &quot;Keep my desktop&quot; in the taskbar to set an email and a password.</p>
+        : <PasswordForm onChanged={load} />}
 
       <section aria-labelledby="devices-title">
         <div className="flex flex-wrap items-center justify-between gap-2 mb-3">

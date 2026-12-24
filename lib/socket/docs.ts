@@ -5,13 +5,17 @@ import { atLeast, type AccessLevel } from '@/lib/vfs/access';
 import { isDocument } from '@/lib/docs/format';
 import { isValidUpdate, MAX_UPDATE_BYTES } from '@/lib/collab/store';
 import { appendDocumentUpdate, loadDocument, MAX_DOC_BYTES, onDocumentSaved, scheduleDocumentSave } from '@/lib/docs/store';
+import { VfsError } from '@/lib/vfs/errors';
 import { audienceOf, notifyNode } from '@/lib/vfs/notify';
+import { assertGuestSpace } from '@/lib/vfs/quota';
 import { Events, Rooms } from '@/lib/socket/server';
 
 // Live editing in the Documents app. Whoever a document is shared with can
 // join its room; only people who can edit may send changes. When access
 // changes, refreshDocRooms() (lib/socket/server.ts) takes sockets out of the
 // room, and the browser has to join again: that is where access is checked.
+
+const GUEST_CHECK_BYTES = 20_000;
 
 type Safely = <A extends unknown[]>(name: string, handler: (...args: A) => Promise<void> | void) => (...args: A) => void;
 type Ack = (response: Record<string, unknown>) => void;
@@ -28,9 +32,10 @@ export function initDocs(): void {
 }
 
 export function registerDocHandlers(io: SocketIOServer, socket: Socket, safely: Safely): void {
-  const { userId, displayName } = socket.data as { userId: string; displayName: string };
+  const { userId, displayName, isGuest } = socket.data as { userId: string; displayName: string; isGuest: boolean };
   // What this connection may do in the documents it has joined
   const joined = new Map<string, { access: AccessLevel; bytes: number }>();
+  let unchecked = GUEST_CHECK_BYTES; // what a guest wrote since their space was last checked
   const me = { peerId: socket.id, userId, name: displayName };
 
   const inRoom = (nodeId: unknown): nodeId is string =>
@@ -83,6 +88,19 @@ export function registerDocHandlers(io: SocketIOServer, socket: Socket, safely: 
     if (!(update instanceof Uint8Array) || update.byteLength === 0) return respond({ ok: false, error: 'Invalid change' });
     if (update.byteLength > MAX_UPDATE_BYTES || session.bytes + update.byteLength > MAX_DOC_BYTES) {
       return respond({ ok: false, error: 'This is too much for one document' });
+    }
+    if (isGuest) {
+      // Not in saveDocument(): edits that were accepted must also be saved
+      unchecked += update.byteLength;
+      if (unchecked >= GUEST_CHECK_BYTES) {
+        try {
+          await assertGuestSpace(userId, unchecked);
+          unchecked = 0;
+        } catch (err) {
+          if (!(err instanceof VfsError)) throw err;
+          return respond({ ok: false, error: err.message });
+        }
+      }
     }
     const bytes = new Uint8Array(update);
     if (!isValidUpdate(bytes)) return respond({ ok: false, error: 'Invalid change' });

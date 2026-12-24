@@ -8,6 +8,8 @@ export interface SessionPayload {
   displayName: string;
   role: string;
   avatarUrl: string | null;
+  /** Set for guests: when their desktop is deleted */
+  guestUntil?: string | null;
 }
 
 export interface AuthUser {
@@ -17,4 +19,5 @@ export interface AuthUser {
   displayName: string;
   role: string;
   avatarUrl: string | null;
+  guestUntil?: string | null;
 }

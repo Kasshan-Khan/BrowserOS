@@ -3,19 +3,18 @@ import { cookies } from 'next/headers';
 import { redis, RedisKeys, TTL } from '@/lib/redis';
 import { prisma } from '@/lib/db';
 import { randomBytes } from 'crypto';
-import type { User } from '@prisma/client';
 import type { SessionPayload } from '@/types/auth';
 import { SESSION_COOKIE } from '@/lib/auth/constants';
-import { resolveSessionToken, sessionCacheKeys } from '@/lib/auth/session-store';
-import { endSocketSessions } from '@/lib/socket/server';
+import { resolveSessionToken, sessionPayload, type SessionUser } from '@/lib/auth/session-store';
 
 export { type SessionPayload } from '@/types/auth';
 export { SESSION_COOKIE } from '@/lib/auth/constants';
+export { destroyAllSessions, destroyOtherSessions, destroySessionById } from '@/lib/auth/end-sessions';
 
 // ─── Create a new session ─────────────────────────────────────────────────────
 
 export async function createSession(
-  user: Pick<User, 'id' | 'email' | 'username' | 'displayName' | 'role' | 'avatarUrl'>,
+  user: SessionUser,
   request?: { ip?: string; userAgent?: string }
 ): Promise<string> {
   const token = randomBytes(32).toString('hex');
@@ -33,15 +32,7 @@ export async function createSession(
     },
   });
 
-  const payload: SessionPayload = {
-    userId: user.id,
-    sessionId: session.id,
-    email: user.email,
-    username: user.username,
-    displayName: user.displayName,
-    role: user.role,
-    avatarUrl: user.avatarUrl,
-  };
+  const payload = sessionPayload(user, session.id);
 
   // Cache in Redis for fast lookup
   await redis.setex(
@@ -101,44 +92,6 @@ export async function destroySession(token: string): Promise<void> {
 
   await redis.del(RedisKeys.session(token));
   await prisma.session.deleteMany({ where: { token } });
-}
-
-// ─── Destroy all sessions for a user ─────────────────────────────────────────
-
-export async function destroyAllSessions(userId: string): Promise<void> {
-  await endSessions(userId, {});
-  // Also drop cached sessions the database no longer knows
-  const tokens = await redis.smembers(RedisKeys.sessionsByUser(userId));
-  await redis.del(RedisKeys.sessionsByUser(userId), ...tokens.flatMap(sessionCacheKeys));
-}
-
-// ─── Sign out other devices ───────────────────────────────────────────────────
-
-/** Signs out every device except this one; returns how many. */
-export async function destroyOtherSessions(userId: string, keepSessionId: string): Promise<number> {
-  return endSessions(userId, { id: { not: keepSessionId } });
-}
-
-/** Signs out one device; false when it was not signed in (any more). */
-export async function destroySessionById(userId: string, sessionId: string): Promise<boolean> {
-  return (await endSessions(userId, { id: sessionId })) > 0;
-}
-
-/**
- * The database goes first: a request that arrives in between could otherwise
- * load the session back into Redis. Open tabs of those devices are sent to
- * the login page at once.
- */
-async function endSessions(userId: string, which: { id?: string | { not: string } }): Promise<number> {
-  const sessions = await prisma.session.findMany({ where: { userId, ...which }, select: { id: true, token: true } });
-  if (sessions.length === 0) return 0;
-  await prisma.session.deleteMany({ where: { id: { in: sessions.map((s) => s.id) } } });
-
-  const tokens = sessions.map((s) => s.token);
-  await redis.del(...tokens.flatMap(sessionCacheKeys));
-  await redis.srem(RedisKeys.sessionsByUser(userId), ...tokens);
-  endSocketSessions(sessions.map((s) => s.id));
-  return sessions.length;
 }
 
 // ─── Clear session cookie ─────────────────────────────────────────────────────

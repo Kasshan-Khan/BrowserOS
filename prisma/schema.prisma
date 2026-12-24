@@ -73,6 +73,7 @@ model User {
   status       UserStatus @default(OFFLINE)
   statusText   String?    // Custom status message
   currentApp   String?    // Rich presence: what app they're using
+  guestUntil   DateTime?  // Set for guests ("Try it"): deleted after this time
   createdAt    DateTime   @default(now())
   updatedAt    DateTime   @updatedAt
 
@@ -96,6 +97,7 @@ model User {
 
   @@index([email])
   @@index([username])
+  @@index([guestUntil])
   @@map("users")
 }
 

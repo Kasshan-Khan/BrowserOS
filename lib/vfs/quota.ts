@@ -27,3 +27,24 @@ export async function assertSpace(ownerId: string, bytes: number, actingUserId: 
   if (ownerId !== actingUserId) throw new VfsError(`The owner of this folder has no upload space left (${limit})`, 413);
   throw new VfsError(`Upload space is full (${limit})${inTrash > 0 ? '. Emptying the Trash frees some' : ''}`, 413);
 }
+
+// Text is kept in the database, which is small on the free plan, and anyone can
+// become a guest without giving a name: so what a guest makes is limited.
+const GUEST_BYTES = 3 * 1024 * 1024; // files, Trash and earlier versions together
+const GUEST_FILE_BYTES = 1024 * 1024;
+const GUEST_ITEMS = 500;
+
+/** Refuses more text from a guest than fits. Never refuses a normal account. */
+export async function assertGuestSpace(ownerId: string, bytes: number, { newItem = false } = {}): Promise<void> {
+  const guest = await prisma.user.findFirst({ where: { id: ownerId, guestUntil: { not: null } }, select: { id: true } });
+  if (!guest) return;
+  if (bytes > GUEST_FILE_BYTES) throw new VfsError('Files on a guest desktop can be up to 1 MB. Accounts have more space', 413);
+  const [files, versions] = await Promise.all([
+    prisma.fsNode.aggregate({ where: { ownerId }, _sum: { size: true }, _count: true }),
+    prisma.fileVersion.aggregate({ where: { node: { ownerId } }, _sum: { size: true } }),
+  ]);
+  const used = (files._sum.size ?? 0) + (versions._sum.size ?? 0);
+  if (used + bytes > GUEST_BYTES || (newItem && files._count >= GUEST_ITEMS)) {
+    throw new VfsError('This guest desktop is full. Delete files and empty the Trash, or keep the desktop as an account', 413);
+  }
+}

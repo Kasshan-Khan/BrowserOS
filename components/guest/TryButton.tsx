@@ -24,17 +24,11 @@ export function TryButton({ onError }: { onError: (message: string) => void }) {
   }
 
   return (
-    <div className="mt-5 pt-5 text-center" style={{ borderTop: '1px solid rgba(255,255,255,0.08)' }}>
-      <button
-        type="button"
-        onClick={start}
-        disabled={busy}
-        className="w-full py-2.5 rounded-lg text-sm font-semibold transition-all hover:bg-white/10 disabled:opacity-50"
-        style={{ background: 'rgba(166,227,161,0.12)', color: '#a6e3a1', border: '1px solid rgba(166,227,161,0.35)' }}
-      >
+    <div className="auth-guest">
+      <button type="button" onClick={start} disabled={busy} className="auth-button auth-button-plain">
         {busy ? 'Preparing your desktop…' : 'Try it without an account'}
       </button>
-      <p className="mt-2 text-xs" style={{ color: '#7f849c' }}>No email needed. The desktop is deleted after 24 hours unless you keep it.</p>
+      <p>Deleted after 24 hours, unless you keep it.</p>
     </div>
   );
 }

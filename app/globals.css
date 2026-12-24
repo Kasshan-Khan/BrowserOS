@@ -263,3 +263,95 @@ html, body {
 .doc-comment.active { background: rgba(249, 226, 175, 0.45); }
 .doc-caret { position: relative; border-left: 2px solid var(--peer); margin-left: -1px; margin-right: -1px; pointer-events: none; }
 .doc-caret::after { content: attr(data-name); background: var(--peer); position: absolute; top: -1.4em; left: -2px; padding: 0 5px; border-radius: 4px 4px 4px 0; font-size: 11px; line-height: 1.4; font-weight: 600; color: #11111b; white-space: nowrap; }
+
+/* ─── Sign-in screen ──────────────────────────────────────────────────────── */
+/* The colors come from the wallpaper: its pines for the panel, its sunrise for
+   what can be pressed. */
+.auth-screen {
+  --auth-panel: #111a17;
+  --auth-field: #1a2521;
+  --auth-line: #465550;
+  --auth-text: #edf1ec;
+  --auth-muted: #a5b1ab;
+  --auth-sun: #ecc488;
+  --auth-error: #ffab9c;
+  height: 100dvh;
+  overflow-y: auto; /* the page itself does not scroll */
+  display: flex;
+  flex-direction: column-reverse;
+  justify-content: flex-end;
+  background: var(--auth-panel);
+  color: var(--auth-text);
+  line-height: 1.5;
+}
+.auth-panel { flex: 1 0 auto; display: flex; flex-direction: column; padding: 24px 24px 28px; }
+.auth-brand { display: flex; align-items: center; gap: 10px; font-weight: 600; }
+.auth-form { width: 100%; padding: 28px 0 32px; }
+.auth-form h1 { font-size: 28px; line-height: 1.2; font-weight: 600; letter-spacing: -0.01em; margin-bottom: 24px; }
+.auth-input {
+  width: 100%;
+  height: 46px;
+  padding: 0 14px;
+  font-size: 16px; /* smaller, and iPhones zoom in */
+  color: var(--auth-text);
+  background: var(--auth-field);
+  border: 1px solid var(--auth-line);
+  border-radius: 6px;
+  outline: none;
+}
+.auth-input:hover { border-color: #62736d; }
+.auth-input:focus { border-color: var(--auth-sun); box-shadow: 0 0 0 1px var(--auth-sun); }
+.auth-input[aria-invalid='true'] { border-color: var(--auth-error); }
+.auth-input:-webkit-autofill { -webkit-text-fill-color: var(--auth-text); box-shadow: inset 0 0 0 60px #26352f; }
+.auth-reveal { position: absolute; inset: 0 0 0 auto; padding: 0 14px; font-size: 14px; color: var(--auth-muted); cursor: pointer; border-radius: 6px; }
+.auth-reveal:hover { color: var(--auth-text); }
+.auth-button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 46px;
+  font-size: 16px;
+  font-weight: 600;
+  color: #1c1609;
+  background: var(--auth-sun);
+  border: 1px solid transparent;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.auth-button:hover { background: #f5d5a3; }
+.auth-button:disabled { opacity: 0.65; cursor: default; }
+.auth-button-plain { color: var(--auth-text); background: none; border-color: var(--auth-line); font-weight: 500; }
+.auth-button-plain:hover { background: var(--auth-field); }
+.auth-link { color: var(--auth-sun); text-underline-offset: 3px; }
+.auth-link:hover { text-decoration: underline; }
+.auth-screen :is(a, button):focus-visible { outline: 2px solid var(--auth-sun); outline-offset: 2px; }
+.auth-more { margin-top: 20px; color: var(--auth-muted); }
+.auth-note, .auth-error { margin: -8px 0 20px; }
+.auth-note { color: var(--auth-muted); }
+.auth-error { color: var(--auth-error); }
+.auth-guest { margin-top: auto; }
+.auth-guest p { margin-top: 10px; font-size: 13px; text-align: center; color: var(--auth-muted); }
+
+.auth-view { position: relative; flex: 0 0 168px; overflow: hidden; background: #35504f; }
+.auth-view img { width: 100%; height: 100%; object-fit: cover; object-position: 62% 62%; }
+.auth-clock { position: absolute; left: 24px; bottom: 16px; font-size: 15px; color: #fff; }
+.auth-clock span { display: block; font-size: 48px; line-height: 1.1; font-weight: 300; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+
+@media (min-width: 900px) {
+  .auth-screen { flex-direction: row; justify-content: flex-start; overflow: hidden; }
+  .auth-panel { flex: 0 0 440px; height: 100%; overflow-y: auto; padding: 36px 48px 40px; }
+  .auth-form { margin: auto 0; padding: 32px 0; }
+  .auth-guest { margin-top: 0; }
+  .auth-view { flex: 1; }
+  .auth-view img { object-position: 55% 100%; }
+  .auth-clock { left: 48px; bottom: 40px; font-size: 20px; }
+  .auth-clock span { font-size: 104px; line-height: 1; margin-left: -5px; margin-bottom: 6px; }
+}
+
+/* Laptops: the whole sign-up form without scrolling */
+@media (min-width: 900px) and (max-height: 820px) {
+  .auth-panel { padding-top: 24px; padding-bottom: 22px; }
+  .auth-form { padding: 18px 0; }
+  .auth-form h1 { margin-bottom: 18px; }
+}

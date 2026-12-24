@@ -55,3 +55,5 @@ export type MoveNodeInput = z.infer<typeof moveNodeSchema>;
 export type CopyNodeInput = z.infer<typeof copyNodeSchema>;
 export type GrantPermissionInput = z.infer<typeof grantPermissionSchema>;
 export type SearchInput = z.infer<typeof searchSchema>;
+
+export const folderFilesSchema = z.object({ folderId: z.string().cuid().optional() });

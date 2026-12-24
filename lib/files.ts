@@ -33,6 +33,11 @@ export function opensInViewer(node: { name: string; mimeType?: string | null; st
   return Boolean(node.storageKey) || Boolean(node.mimeType && !isTextFile(node.name, node.mimeType));
 }
 
+const CODE_EXTENSIONS = new Set(['py', 'js', 'mjs', 'cjs', 'ts', 'jsx', 'tsx', 'html', 'htm', 'css', 'json']);
+
+/** Files that open in the Code app instead of the text editor. */
+export const opensInCode = (name: string) => CODE_EXTENSIONS.has(extension(name));
+
 // Types a browser can show without running anything. Everything else
 // (HTML, SVG, XML…) is served as a download: shown inline from this origin
 // it could run scripts with the viewer's session.

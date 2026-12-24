@@ -4,13 +4,13 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useWindowStore } from '@/store/window.store';
 import {
   type NodeRef, type Crumb,
-  findDesktopFolder, listFolder, onFsChanged,
+  ensureHomeFolder, listFolder, onFsChanged,
   startNodeDrag, isNodeDrag, isUploadDrag, handleDrop, openNode, nodeIcon,
 } from '@/lib/client/fs';
 
 /** The files in /home/Desktop, kept up to date. */
 export function useDesktopFolder() {
-  const [folder, setFolder] = useState<{ home: NodeRef; desktop: NodeRef } | null>(null);
+  const [folder, setFolder] = useState<{ home: NodeRef; folder: NodeRef } | null>(null);
   const [files, setFiles] = useState<NodeRef[]>([]);
 
   // Only the newest load may set the files: an older, slower response could
@@ -19,10 +19,10 @@ export function useDesktopFolder() {
   const load = useCallback(async () => {
     const seq = ++loadSeq.current;
     try {
-      const found = folder ?? (await findDesktopFolder());
+      const found = folder ?? (await ensureHomeFolder('Desktop'));
       if (!found) return;
       if (!folder) setFolder(found);
-      const nodes = await listFolder(found.desktop.id);
+      const nodes = await listFolder(found.folder.id);
       if (seq !== loadSeq.current) return;
       if (nodes) setFiles(nodes);
       // Desktop folder itself was deleted or moved: look it up again next time
@@ -50,7 +50,7 @@ export function DesktopFiles({ folder, files, layout = 'columns' }: ReturnType<t
   const crumbs = (node: NodeRef): Crumb[] => [
     { id: null, name: 'Home' },
     { id: folder.home.id, name: folder.home.name },
-    { id: folder.desktop.id, name: folder.desktop.name },
+    { id: folder.folder.id, name: folder.folder.name },
     { id: node.id, name: node.name },
   ];
 

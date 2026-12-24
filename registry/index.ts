@@ -18,6 +18,7 @@ const CollabEditor = lazy(() => import('@/components/apps/collab-editor/CollabEd
 const VideoCall = lazy(() => import('@/components/apps/video-call/VideoCall'));
 const AirDrop = lazy(() => import('@/components/apps/airdrop/AirDrop'));
 const Trash = lazy(() => import('@/components/apps/trash/Trash'));
+const Code = lazy(() => import('@/components/apps/code/Code'));
 const Documents = lazy(() => import('@/components/apps/documents/Documents'));
 const FileViewer = lazy(() => import('@/components/apps/file-viewer/FileViewer'));
 
@@ -70,6 +71,18 @@ export function registerBuiltinApps(): void {
     allowMultiple: true,
     component: Documents,
     categories: ['documents', 'writing', 'word', 'editor', 'collab', 'comments'],
+  });
+
+  appRegistry.register({
+    id: 'code',
+    name: 'Code',
+    icon: '👨‍💻',
+    description: 'Write and run Python, JavaScript and web pages',
+    defaultSize: { width: 1000, height: 680 },
+    minSize: { width: 420, height: 360 },
+    allowMultiple: true,
+    component: Code,
+    categories: ['development', 'code', 'python', 'javascript', 'html', 'run', 'program'],
   });
 
   appRegistry.register({

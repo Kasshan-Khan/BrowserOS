@@ -108,7 +108,7 @@ export function DesktopIcons() {
   }
 
   return (
-    <div className="absolute inset-0" style={{ bottom: 48 }} {...desktopDropProps(desktopFolder.folder?.desktop.id)}>
+    <div className="absolute inset-0" style={{ bottom: 48 }} {...desktopDropProps(desktopFolder.folder?.folder.id)}>
       {displayIcons.map((icon) => {
         const app = appRegistry.get(icon.appId);
         if (!app) return null;

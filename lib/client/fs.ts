@@ -3,7 +3,7 @@
 
 import type { DragEvent } from 'react';
 import { showToast } from '@/components/ui/Toast';
-import { MAX_UPLOAD_BYTES, opensInViewer } from '@/lib/files';
+import { MAX_UPLOAD_BYTES, opensInCode, opensInViewer } from '@/lib/files';
 import { DOC_EXTENSION, DOC_MIME, isDocument } from '@/lib/docs/format';
 import type { WindowInstance } from '@/store/window.store';
 
@@ -240,24 +240,24 @@ export async function findHomeFolder(name: string): Promise<NodeRef | null> {
   return (await listFolder(home.id))?.find((n) => n.name === name && n.type === 'DIRECTORY') ?? home;
 }
 
-/** The user's /home/Desktop folder, created if it is missing. */
-export async function findDesktopFolder(): Promise<{ home: NodeRef; desktop: NodeRef } | null> {
+/** A folder in the user's home, created if it is missing. */
+export async function ensureHomeFolder(name: string): Promise<{ home: NodeRef; folder: NodeRef } | null> {
   const root = await listFolder(null);
   const home = root?.find((n) => n.name === 'home' && n.type === 'DIRECTORY' && n.parentId === null);
   if (!home) return null;
   const inHome = await listFolder(home.id);
-  let desktop = inHome?.find((n) => n.name === 'Desktop' && n.type === 'DIRECTORY');
-  if (!desktop) {
+  let folder = inHome?.find((n) => n.name === name && n.type === 'DIRECTORY');
+  if (!folder) {
     const res = await fetch('/api/fs', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       credentials: 'include',
-      body: JSON.stringify({ name: 'Desktop', type: 'DIRECTORY', parentId: home.id }),
+      body: JSON.stringify({ name, type: 'DIRECTORY', parentId: home.id }),
     });
     if (!res.ok) return null;
-    desktop = (await res.json()).data.node as NodeRef;
+    folder = (await res.json()).data.node as NodeRef;
   }
-  return { home, desktop };
+  return { home, folder };
 }
 
 /** Creates a text file; numbered when the name is taken. */
@@ -326,6 +326,17 @@ export function openNode(
       x: at(80), y: at(60), width: 900, height: 600,
       isMinimized: false, isMaximized: false,
       appState: { currentDirId: node.id, breadcrumbs: crumbsToNode },
+    });
+    return;
+  }
+  if (opensInCode(node.name)) {
+    openWindow({
+      instanceId: `code-${node.id}`,
+      appId: 'code',
+      title: node.name,
+      x: at(50), y: at(40), width: 1000, height: 680,
+      isMinimized: false, isMaximized: false,
+      appState: { fileId: node.id, fileName: node.name },
     });
     return;
   }

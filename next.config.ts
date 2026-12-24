@@ -75,6 +75,36 @@ const nextConfig: NextConfig = {
         ],
       },
       {
+        // Where programs run (see lib/run/program.ts). An opaque origin without
+        // the user's session, that can only load the program runner itself and
+        // the Python runtime: programs have no network access.
+        source: '/sandbox/run.html',
+        headers: [
+          {
+            key: 'Content-Security-Policy',
+            value: [
+              'sandbox allow-scripts',
+              "default-src 'none'",
+              "script-src 'self' https://cdn.jsdelivr.net/pyodide/ blob: 'unsafe-eval'",
+              'worker-src blob:',
+              'connect-src https://cdn.jsdelivr.net/pyodide/',
+              "frame-ancestors 'self'",
+            ].join('; '),
+          },
+        ],
+      },
+      {
+        // Previews of the user's web pages: like any other website, but with
+        // an opaque origin so their scripts can never act as this app.
+        source: '/sandbox/preview.html',
+        headers: [
+          {
+            key: 'Content-Security-Policy',
+            value: "sandbox allow-scripts allow-forms allow-modals; default-src * 'unsafe-inline' 'unsafe-eval' data: blob:; frame-ancestors 'self'",
+          },
+        ],
+      },
+      {
         // Uploaded files (only images, PDF, audio, video and plain text are
         // ever served inline). No scripts or connections at all; framed only
         // by the file viewer. Not sandboxed: Chrome will not show PDFs then.

@@ -241,7 +241,7 @@ export default function AirDrop() {
                   }}
                   title={friend.displayName}
                 >
-                  {friend.displayName[0].toUpperCase()}
+                  {friend.displayName[0]?.toUpperCase() ?? '?'}
                 </button>
               );
             })}

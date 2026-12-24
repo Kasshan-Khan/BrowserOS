@@ -1,12 +1,13 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/db';
 import { getSession } from '@/lib/auth/session';
-import { emitFsEvent, emitMessengerEvent, emitToGroup, Events } from '@/lib/socket/server';
+import { emitFsEvent, emitMessengerEvent, emitToMembers, Events } from '@/lib/socket/server';
 import { createNode } from '@/lib/vfs';
 import { areFriends } from '@/lib/vfs/sharing';
 import { numberedName } from '@/lib/vfs/repair';
 import { decodeText, isTextFile } from '@/lib/files';
 import { z } from 'zod';
+import type { Prisma } from '@prisma/client';
 
 const sendMessageSchema = z.object({
   receiverId: z.string().optional(),
@@ -18,73 +19,78 @@ const sendMessageSchema = z.object({
   message: 'Either receiverId or groupId is required',
 });
 
+const listSchema = z.object({
+  friendId: z.string().min(1).optional(),
+  groupId: z.string().min(1).optional(),
+  before: z.string().min(1).optional(),
+  limit: z.coerce.number().int().min(1).max(100).catch(50),
+}).refine((q) => q.friendId || q.groupId);
+
 // GET /api/social/messages?friendId=xxx or ?groupId=xxx
+// The newest messages, oldest of them first. `before` (the id of a message)
+// gives the ones before that; `more` says whether there are any.
 export async function GET(request: NextRequest) {
   try {
     const session = await getSession();
     if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
 
-    const { searchParams } = new URL(request.url);
-    const friendId = searchParams.get('friendId');
-    const groupId = searchParams.get('groupId');
-    const cursor = searchParams.get('cursor');
-    const limit = Math.min(parseInt(searchParams.get('limit') ?? '50'), 100);
+    const query = listSchema.safeParse(Object.fromEntries(new URL(request.url).searchParams));
+    if (!query.success) return NextResponse.json({ error: 'friendId or groupId is required' }, { status: 400 });
+    const { friendId, groupId, before, limit } = query.data;
 
-    if (groupId) {
-      // Verify user is a member
-      const membership = await prisma.groupMember.findUnique({
-        where: { groupId_userId: { groupId, userId: session.userId } },
-      });
-      if (!membership) {
-        return NextResponse.json({ error: 'Not a member of this group' }, { status: 403 });
-      }
+    const conversation: Prisma.MessageWhereInput = groupId
+      ? { groupId }
+      : {
+          groupId: null,
+          OR: [
+            { senderId: session.userId, receiverId: friendId },
+            { senderId: friendId, receiverId: session.userId },
+          ],
+        };
 
-      const messages = await prisma.message.findMany({
-        where: { groupId },
-        include: {
-          sender: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
-        },
-        orderBy: { createdAt: 'asc' },
-        take: limit,
-        ...(cursor && { cursor: { id: cursor }, skip: 1 }),
-      });
-
-      return NextResponse.json({ messages });
+    const [membership, newest] = await Promise.all([
+      groupId ? prisma.groupMember.findUnique({ where: { groupId_userId: { groupId, userId: session.userId } } }) : null,
+      prisma.message.findMany({
+        where: conversation,
+        include: { sender: { select: { id: true, username: true, displayName: true, avatarUrl: true } } },
+        orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+        take: limit + 1,
+        ...(before && { cursor: { id: before }, skip: 1 }),
+      }),
+      // Opening the conversation reads it
+      groupId || before ? null : markRead(session.userId, friendId!),
+    ]);
+    if (groupId && !membership) {
+      return NextResponse.json({ error: 'Not a member of this group' }, { status: 403 });
     }
 
-    if (!friendId) {
-      return NextResponse.json({ error: 'friendId or groupId is required' }, { status: 400 });
-    }
-
-    const messages = await prisma.message.findMany({
-      where: {
-        groupId: null,
-        OR: [
-          { senderId: session.userId, receiverId: friendId },
-          { senderId: friendId, receiverId: session.userId },
-        ],
-      },
-      include: {
-        sender: { select: { id: true, username: true, displayName: true, avatarUrl: true } },
-      },
-      orderBy: { createdAt: 'asc' },
-      take: limit,
-      ...(cursor && { cursor: { id: cursor }, skip: 1 }),
-    });
-
-    // Mark unread messages as read
-    await prisma.message.updateMany({
-      where: {
-        senderId: friendId,
-        receiverId: session.userId,
-        isRead: false,
-      },
-      data: { isRead: true },
-    });
-
-    return NextResponse.json({ messages });
+    return NextResponse.json({ messages: newest.slice(0, limit).reverse(), more: newest.length > limit });
   } catch {
     return NextResponse.json({ error: 'Failed to fetch messages' }, { status: 500 });
+  }
+}
+
+async function markRead(userId: string, friendId: string): Promise<void> {
+  const { count } = await prisma.message.updateMany({
+    where: { senderId: friendId, receiverId: userId, isRead: false },
+    data: { isRead: true },
+  });
+  // The user's other tabs and devices stop showing them as new
+  if (count > 0) emitMessengerEvent(userId, Events.MESSENGER_READ, { friendId });
+}
+
+// PATCH /api/social/messages — A message that arrived in the open conversation was read
+export async function PATCH(request: NextRequest) {
+  try {
+    const session = await getSession();
+    if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+
+    const body = z.object({ readFrom: z.string().min(1) }).safeParse(await request.json().catch(() => null));
+    if (!body.success) return NextResponse.json({ error: 'Invalid input' }, { status: 400 });
+    await markRead(session.userId, body.data.readFrom);
+    return NextResponse.json({ ok: true });
+  } catch {
+    return NextResponse.json({ error: 'Failed to update messages' }, { status: 500 });
   }
 }
 
@@ -137,11 +143,12 @@ export async function POST(request: NextRequest) {
 
     // Checked before anything is stored: a file must never reach someone who
     // is not a friend or in the same group
+    const group = groupId
+      ? await prisma.groupChat.findUnique({ where: { id: groupId }, select: { name: true, members: { select: { userId: true } } } })
+      : null;
+    const members = group?.members.map((m) => m.userId) ?? [];
     if (groupId) {
-      const membership = await prisma.groupMember.findUnique({
-        where: { groupId_userId: { groupId, userId: session.userId } },
-      });
-      if (!membership) {
+      if (!members.includes(session.userId)) {
         return NextResponse.json({ error: 'Not a member of this group' }, { status: 403 });
       }
     } else if (!receiverId || !(await areFriends(session.userId, receiverId))) {
@@ -149,9 +156,7 @@ export async function POST(request: NextRequest) {
     }
 
     if (file) {
-      const receivers = groupId
-        ? (await prisma.groupMember.findMany({ where: { groupId, userId: { not: session.userId } }, select: { userId: true } })).map((m) => m.userId)
-        : [receiverId!];
+      const receivers = groupId ? members.filter((id) => id !== session.userId) : [receiverId!];
       const node = await storeAttachment(session.userId, file, receivers);
       attachmentId = node.id;
       attachmentName = file.name;
@@ -171,7 +176,7 @@ export async function POST(request: NextRequest) {
         },
       });
 
-      emitToGroup(groupId, Events.GROUP_MESSAGE_RECEIVED, { message });
+      emitToMembers(members, Events.GROUP_MESSAGE_RECEIVED, { message, group: { id: groupId, name: group!.name } });
 
       return NextResponse.json({ message }, { status: 201 });
     }

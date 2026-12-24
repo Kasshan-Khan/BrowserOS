@@ -1,10 +1,11 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
-import { documentTitle, notifyFsChanged } from '@/lib/client/fs';
-import { showToast } from '@/components/ui/Toast';
-import { io, type Socket } from 'socket.io-client';
-import { useDesktopStore } from '@/store/desktop.store';
+import { useEffect, useState } from 'react';
+import { notifyFsChanged } from '@/lib/client/fs';
+import { registerNotifications } from '@/lib/client/notifications';
+import type { Socket } from 'socket.io-client';
+import { applyLayout } from '@/lib/client/desktop-sync';
+import type { DesktopLayoutData } from '@/types/desktop';
 import { useFsStore } from '@/store/fs.store';
 import { useWindowStore } from '@/store/window.store';
 import { appRegistry } from '@/registry/app-registry';
@@ -15,7 +16,17 @@ import { useConnectionStore } from '@/store/connection.store';
 let socketInstance: Socket | null = null;
 let stopTracking: (() => void) | null = null;
 
-function getSocket(): Socket {
+// Loaded after the desktop is on screen, which does not need it. Tried again
+// until there is a connection.
+const loadClient = (): Promise<typeof import('socket.io-client')> =>
+  import('socket.io-client').catch(async () => {
+    await new Promise((resolve) => setTimeout(resolve, 5000));
+    return loadClient();
+  });
+
+async function getSocket(): Promise<Socket | null> {
+  const { io } = await loadClient();
+  if (!useAuthStore.getState().isAuthenticated) return null; // signed out meanwhile
   if (!socketInstance) {
     socketInstance = io(process.env.NEXT_PUBLIC_SOCKET_URL ?? '', {
       withCredentials: true,
@@ -94,14 +105,8 @@ function registerGlobalHandlers(socket: Socket): void {
   });
 
   // Desktop sync events
-  socket.on('desktop:wallpaper_changed', ({ wallpaper }: { wallpaper: string }) => {
-    useDesktopStore.getState().setWallpaper(wallpaper);
-  });
-
-  socket.on('desktop:layout_updated', ({ layout }: { layout: { wallpaper: string; iconLayout: Array<{ appId: string; x: number; y: number }>; taskbarApps: string[] } }) => {
-    if (layout) {
-      useDesktopStore.getState().setLayout(layout.wallpaper, layout.iconLayout ?? [], layout.taskbarApps ?? []);
-    }
+  socket.on('desktop:layout_updated', ({ layout, from }: { layout: Partial<DesktopLayoutData>; from?: string }) => {
+    if (layout) applyLayout(layout, from);
   });
 
   // File system sync events
@@ -113,12 +118,12 @@ function registerGlobalHandlers(socket: Socket): void {
 
   socket.on('fs:node_updated', ({ node }: { node: Partial<FsNode> & { id: string } }) => {
     if (node?.id) useFsStore.getState().updateNode(node.id, node);
-    notifyFsChanged();
+    notifyFsChanged(node);
   });
 
   socket.on('fs:node_deleted', ({ nodeId }: { nodeId: string }) => {
     if (nodeId) useFsStore.getState().removeNode(nodeId);
-    notifyFsChanged();
+    notifyFsChanged({ id: nodeId });
   });
 
   socket.on('fs:node_moved', ({ node }: { node: Partial<FsNode> & { id: string } }) => {
@@ -127,15 +132,10 @@ function registerGlobalHandlers(socket: Socket): void {
   });
 
   // Sharing
-  socket.on('fs:shared', ({ name, from }: { name: string; from: string }) => {
-    showToast({ type: 'info', message: `${from} shared "${name}" with you. It is in File Explorer, under Shared with me`, duration: 7000 });
-    notifyFsChanged();
-  });
+  socket.on('fs:shared', () => notifyFsChanged());
   socket.on('fs:shares_changed', () => notifyFsChanged());
 
-  socket.on('doc:commented', ({ name, from }: { name: string; from: string }) => {
-    showToast({ type: 'info', message: `${from} commented on "${documentTitle(name)}"`, duration: 6000 });
-  });
+  registerNotifications(socket);
 
   // Signed out from another device: the login page drops the dead cookie
   socket.on('session:ended', () => {
@@ -185,31 +185,23 @@ function registerGlobalHandlers(socket: Socket): void {
   });
 }
 
-/** The shared connection as state: components are rendered again once it exists. */
-export function useLiveSocket(): Socket | null {
+/** The shared connection. State, so components are rendered again once it exists. */
+export function useSocket(): Socket | null {
   const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
   const [socket, setSocket] = useState<Socket | null>(null);
-  useEffect(() => setSocket(isAuthenticated ? getSocket() : null), [isAuthenticated]);
-  return socket;
-}
-
-export function useSocket() {
-  const socketRef = useRef<Socket | null>(null);
-  const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
 
   useEffect(() => {
     if (isAuthenticated) {
-      socketRef.current = getSocket();
-    } else {
-      socketRef.current = null;
-      if (socketInstance) {
-        stopTracking?.();
-        stopTracking = null;
-        socketInstance.disconnect();
-        socketInstance = null;
-      }
+      let current = true;
+      void getSocket().then((s) => { if (current) setSocket(s); });
+      return () => { current = false; };
     }
+    setSocket(null);
+    stopTracking?.();
+    stopTracking = null;
+    socketInstance?.disconnect();
+    socketInstance = null;
   }, [isAuthenticated]);
 
-  return socketRef.current;
+  return socket;
 }

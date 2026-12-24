@@ -1,9 +1,8 @@
 'use client';
 
-import { useEffect, useCallback } from 'react';
+import { useEffect } from 'react';
 import { create } from 'zustand';
 import { useSocket } from './useSocket';
-import { useAuthStore } from '@/store/auth.store';
 
 // ─── Presence store ───────────────────────────────────────────────────────────
 
@@ -61,35 +60,7 @@ export const usePresenceStore = create<PresenceState>((set) => ({
 
 export function usePresence() {
   const socket = useSocket();
-  const { isAuthenticated, user: currentUser } = useAuthStore();
-  const { setOnline, setOffline, updatePresence, setInitialOnline } = usePresenceStore();
-
-  // Fetch initial online friends list
-  const fetchOnlineFriends = useCallback(async () => {
-    try {
-      const res = await fetch('/api/social/friends');
-      if (!res.ok) return;
-      const { friendships } = await res.json();
-
-      // We'll consider any accepted friendship where the friend has status !== OFFLINE
-      const onlineIds: string[] = [];
-      for (const f of friendships) {
-        if (f.status !== 'ACCEPTED') continue;
-        const other = f.userId === currentUser?.id ? f.friend : f.user;
-        if (other?.status && other.status !== 'OFFLINE') {
-          onlineIds.push(other.id);
-        }
-      }
-      setInitialOnline(onlineIds);
-    } catch {
-      // non-critical
-    }
-  }, [setInitialOnline, currentUser?.id]);
-
-  useEffect(() => {
-    if (!isAuthenticated) return;
-    fetchOnlineFriends();
-  }, [isAuthenticated, fetchOnlineFriends]);
+  const { setOnline, setOffline, updatePresence } = usePresenceStore.getState();
 
   // Listen for presence socket events
   useEffect(() => {

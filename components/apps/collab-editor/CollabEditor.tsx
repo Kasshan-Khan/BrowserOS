@@ -5,6 +5,7 @@ import {
   Share2, Save, Users, Circle, Code, FileText, X, UserPlus,
 } from 'lucide-react';
 import { useSocket } from '@/hooks/useSocket';
+import { LineNumbers, countLines, moveNumbers } from '@/components/files/LineNumbers';
 import { useAuthStore } from '@/store/auth.store';
 import type { AppWindowProps } from '@/registry/app-registry';
 import type * as YModule from 'yjs';
@@ -71,7 +72,10 @@ export default function CollabEditor({ instanceId, appState, onStateChange, onCl
   const [showShareModal, setShowShareModal] = useState(false);
   const [friends, setFriends] = useState<Array<{ id: string; username: string; displayName: string }>>([]);
 
+  // Typing into a file that is not there yet would replace what is in it
+  const [loaded, setLoaded] = useState(!fileId);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const numbersRef = useRef<HTMLPreElement>(null);
   const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // ─── Load file ──────────────────────────────────────────────────────────────
@@ -84,6 +88,7 @@ export default function CollabEditor({ instanceId, appState, onStateChange, onCl
           if (data?.node) {
             setContent(data.node.content ?? '');
             setFileName(data.node.name);
+            setLoaded(true);
           }
         })
         .catch(() => {});
@@ -276,7 +281,8 @@ export default function CollabEditor({ instanceId, appState, onStateChange, onCl
 
     setContent(value);
     setIsDirty(true);
-    onStateChange({ ...appState, content: value, fileId, fileName });
+    // Only a text without a file is kept in the window; a file has its own copy
+    if (!fileId) onStateChange({ ...appState, content: value, fileName });
 
     // Auto-save
     if (fileId) scheduleAutosave(value);
@@ -362,7 +368,8 @@ export default function CollabEditor({ instanceId, appState, onStateChange, onCl
         setFileId(data.node.id);
         setFileName(data.node.name);
         setIsDirty(false);
-        onStateChange({ ...appState, fileId: data.node.id, fileName: data.node.name, content });
+        const { content: _kept, ...rest } = appState;
+        onStateChange({ ...rest, fileId: data.node.id, fileName: data.node.name });
         setSaveMsg('Saved');
         setTimeout(() => setSaveMsg(''), 2000);
       }
@@ -417,7 +424,7 @@ export default function CollabEditor({ instanceId, appState, onStateChange, onCl
     }
   };
 
-  const lineCount = content.split('\n').length;
+  const lineCount = countLines(content);
 
   // ─── Render ─────────────────────────────────────────────────────────────────
 
@@ -472,14 +479,7 @@ export default function CollabEditor({ instanceId, appState, onStateChange, onCl
       {/* Editor */}
       <div className="flex-1 overflow-hidden flex">
         {/* Line numbers */}
-        <div
-          className="py-3 px-2 text-right text-[11px] leading-6 select-none shrink-0 overflow-hidden"
-          style={{ background: 'rgba(0,0,0,0.2)', color: '#475569', minWidth: 44 }}
-        >
-          {Array.from({ length: lineCount }, (_, i) => (
-            <div key={i} style={{ height: 24 }}>{i + 1}</div>
-          ))}
-        </div>
+        <LineNumbers count={lineCount} numbers={numbersRef} />
 
         <div className="relative flex-1">
           <textarea
@@ -489,11 +489,13 @@ export default function CollabEditor({ instanceId, appState, onStateChange, onCl
             onKeyDown={handleKeyDown}
             onClick={handleCursorMove}
             onKeyUp={handleCursorMove}
-            readOnly={!!session && !collabReady}
+            readOnly={session ? !collabReady : !loaded}
+            wrap="off"
+            onScroll={moveNumbers(numbersRef)}
             className="w-full h-full resize-none outline-none p-3 font-mono text-sm leading-6"
             style={{ background: '#1a1a2e', color: '#e2e8f0', caretColor: '#8b5cf6', tabSize: 2 }}
             spellCheck={false}
-            placeholder="Start typing…"
+            placeholder={session || loaded ? 'Start typing…' : 'Loading…'}
           />
 
           {/* Remote cursor indicators (shown as colored lines at the top) */}
@@ -552,7 +554,7 @@ export default function CollabEditor({ instanceId, appState, onStateChange, onCl
                     className="w-full flex items-center gap-2 p-2 rounded-lg hover:bg-white/5 transition-colors text-left"
                   >
                     <div className="w-7 h-7 rounded-full flex items-center justify-center text-[10px] font-bold" style={{ background: 'linear-gradient(135deg, #8b5cf6, #06b6d4)' }}>
-                      {f.displayName[0].toUpperCase()}
+                      {f.displayName[0]?.toUpperCase() ?? '?'}
                     </div>
                     <div>
                       <div className="text-xs font-medium">{f.displayName}</div>

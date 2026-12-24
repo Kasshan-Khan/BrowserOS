@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   User, MessageSquare, Plus, Check, X, Send, Clock, Paperclip,
   Users, Phone, Video, Search, ChevronLeft, FileText, Download, Hash,
@@ -11,7 +11,10 @@ import { useAuthStore } from '@/store/auth.store';
 import { usePresenceStore } from '@/hooks/usePresence';
 import { useWindowStore } from '@/store/window.store';
 import { appRegistry } from '@/registry/app-registry';
-import { v4 as uuidv4 } from 'uuid';
+import type { AppWindowProps } from '@/registry/app-registry';
+import { showToast } from '@/components/ui/Toast';
+import { markChatRead } from '@/lib/client/notifications';
+import { requestFrom, useNotificationStore } from '@/store/notifications.store';
 
 // ─── Types ────────────────────────────────────────────────────────────────────
 
@@ -41,7 +44,17 @@ type ChatTarget =
 
 // ─── Component ────────────────────────────────────────────────────────────────
 
-export default function Messenger() {
+const chatIdOf = (chat: ChatTarget) => (chat.type === 'dm' ? chat.user.id : chat.group.id);
+
+/** Adds messages that are not there yet. */
+const withMessages = (list: Message[], added: Message[]) => {
+  const known = new Set(list.map((m) => m.id));
+  return [...list, ...added.filter((m) => !known.has(m.id))];
+};
+
+const dayOf = (time: string) => new Date(time).toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' });
+
+export default function Messenger({ instanceId }: AppWindowProps) {
   const socket = useSocket();
   const { user: currentUser } = useAuthStore();
   const onlineUsers = usePresenceStore((s) => s.onlineUsers);
@@ -72,7 +85,10 @@ export default function Messenger() {
   const [groups, setGroups] = useState<GroupChat[]>([]);
   const [activeChat, setActiveChat] = useState<ChatTarget | null>(null);
   const [messages, setMessages] = useState<Message[]>([]);
-  const [unreadCounts, setUnreadCounts] = useState<Map<string, number>>(new Map());
+  const [hasOlder, setHasOlder] = useState(false);
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const unreadCounts = useNotificationStore((s) => s.unread);
+  const wantedChat = useNotificationStore((s) => s.wantedChat);
 
   // UI states
   const [isLoading, setIsLoading] = useState(true);
@@ -85,23 +101,106 @@ export default function Messenger() {
   const [messageInput, setMessageInput] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
 
-  const messagesEndRef = useRef<HTMLDivElement>(null);
+  const messageList = useRef<HTMLDivElement>(null);
+  const activeChatId = activeChat && chatIdOf(activeChat);
 
-  // ─── Auto-scroll ────────────────────────────────────────────────────────────
+  // ─── Scrolling ──────────────────────────────────────────────────────────────
 
-  useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [messages]);
+  // New messages scroll to the end; older ones, added above, keep what is on
+  // screen where it is
+  const shown = useRef<{ chat: string | null; last?: string; height: number }>({ chat: null, height: 0 });
+  useLayoutEffect(() => {
+    const list = messageList.current;
+    const last = messages.at(-1)?.id;
+    if (list) {
+      if (shown.current.chat !== activeChatId || !shown.current.last) list.scrollTop = list.scrollHeight;
+      else if (shown.current.last !== last) list.scrollTo({ top: list.scrollHeight, behavior: 'smooth' });
+      else list.scrollTop += list.scrollHeight - shown.current.height;
+    }
+    shown.current = { chat: activeChatId, last, height: list?.scrollHeight ?? 0 };
+  }, [messages, activeChatId]);
 
   // ─── Data fetching ──────────────────────────────────────────────────────────
 
   useEffect(() => { fetchFriends(); fetchGroups(); }, []);
 
+  const loadMessages = useCallback(async (chat: ChatTarget, before?: string) => {
+    const res = await fetch(`/api/social/messages?${chat.type === 'dm' ? 'friendId' : 'groupId'}=${chatIdOf(chat)}${before ? `&before=${before}` : ''}`);
+    if (!res.ok) throw new Error();
+    return (await res.json()) as { messages: Message[]; more: boolean };
+  }, []);
+
+  // The conversation that is open now; answers for another one are ignored
+  const current = useRef<string | null>(null);
+  current.current = activeChatId;
+
+  // The newest messages of conversations opened before, shown at once while
+  // the current ones load
+  const seen = useRef(new Map<string, { messages: Message[]; more: boolean }>());
+
+  const openMessages = useCallback((chat: ChatTarget) => {
+    loadMessages(chat).then(({ messages: list, more }) => {
+      seen.current.set(chatIdOf(chat), { messages: list, more });
+      if (current.current !== chatIdOf(chat)) return;
+      // Messages that arrived meanwhile stay
+      setMessages((prev) => withMessages(list, prev.filter((m) => m.createdAt > (list.at(-1)?.createdAt ?? ''))));
+      setHasOlder(more);
+    }).catch(() => showToast({ type: 'error', message: 'Could not load the messages. Check your connection and try again' }));
+  }, [loadMessages]);
+
   useEffect(() => {
-    if (!activeChat) { setMessages([]); return; }
-    if (activeChat.type === 'dm') fetchMessages(activeChat.user.id);
-    else fetchGroupMessages(activeChat.group.id);
-  }, [activeChat]);
+    const before = activeChat && seen.current.get(chatIdOf(activeChat));
+    setMessages(before?.messages ?? []);
+    setHasOlder(before?.more ?? false);
+    if (activeChat) openMessages(activeChat);
+  }, [activeChat, openMessages]);
+
+  const loadOlder = async () => {
+    if (!activeChat || loadingOlder || !messages[0]) return;
+    setLoadingOlder(true);
+    try {
+      const { messages: older, more } = await loadMessages(activeChat, messages[0].id);
+      if (current.current === chatIdOf(activeChat)) {
+        setMessages((prev) => withMessages(older, prev));
+        setHasOlder(more);
+      }
+    } catch {
+      showToast({ type: 'error', message: 'Could not load older messages' });
+    } finally {
+      setLoadingOlder(false);
+    }
+  };
+
+  // What is on screen is read: not while the window is minimized or another
+  // browser tab is in front
+  const isMinimized = useWindowStore((s) => s.windows.find((w) => w.instanceId === instanceId)?.isMinimized ?? false);
+  const [tabVisible, setTabVisible] = useState(true);
+  useEffect(() => {
+    const update = () => setTabVisible(document.visibilityState !== 'hidden');
+    update();
+    document.addEventListener('visibilitychange', update);
+    return () => document.removeEventListener('visibilitychange', update);
+  }, []);
+  const readingChat = !isMinimized && tabVisible ? activeChatId : null;
+  useEffect(() => {
+    const store = useNotificationStore.getState();
+    store.setOpenChat(readingChat);
+    if (!readingChat) return;
+    if (store.unread[readingChat] && activeChat?.type === 'dm') markChatRead(readingChat);
+    store.readChat(readingChat);
+    return () => useNotificationStore.getState().setOpenChat(null);
+  }, [readingChat, activeChat?.type]);
+
+  // A notification was clicked: show its conversation
+  useEffect(() => {
+    if (!wantedChat) return;
+    const friendship = friendships.find((f) => f.status === 'ACCEPTED' && (f.userId === wantedChat || f.friendId === wantedChat));
+    const group = groups.find((g) => g.id === wantedChat);
+    if (friendship) setActiveChat({ type: 'dm', user: friendship.userId === wantedChat ? friendship.user : friendship.friend });
+    else if (group) setActiveChat({ type: 'group', group });
+    else return;
+    useNotificationStore.getState().setWantedChat(null);
+  }, [wantedChat, friendships, groups]);
 
   const fetchFriends = async () => {
     try {
@@ -120,43 +219,6 @@ export default function Messenger() {
       if (res.ok) {
         const data = await res.json();
         setGroups(data.groups);
-        // Join group socket rooms
-        if (socket) {
-          for (const g of data.groups) {
-            socket.emit('group:join', { groupId: g.id });
-          }
-        }
-      }
-    } catch { /* */ }
-  };
-
-  const fetchMessages = async (friendId: string) => {
-    try {
-      const res = await fetch(`/api/social/messages?friendId=${friendId}`);
-      if (res.ok) {
-        const data = await res.json();
-        setMessages(data.messages);
-        // Clear unread count
-        setUnreadCounts((prev) => {
-          const next = new Map(prev);
-          next.delete(friendId);
-          return next;
-        });
-      }
-    } catch { /* */ }
-  };
-
-  const fetchGroupMessages = async (groupId: string) => {
-    try {
-      const res = await fetch(`/api/social/messages?groupId=${groupId}`);
-      if (res.ok) {
-        const data = await res.json();
-        setMessages(data.messages);
-        setUnreadCounts((prev) => {
-          const next = new Map(prev);
-          next.delete(groupId);
-          return next;
-        });
       }
     } catch { /* */ }
   };
@@ -174,48 +236,44 @@ export default function Messenger() {
       });
     };
 
-    const onMessageReceived = ({ message }: { message: Message }) => {
-      const chatId = activeChat?.type === 'dm' ? activeChat.user.id : null;
-      const isCurrent = chatId && (message.senderId === chatId || message.receiverId === chatId);
-
-      if (isCurrent) {
-        setMessages((prev) => [...prev, message]);
-      } else {
-        // Increment unread
-        const key = message.senderId === currentUser?.id ? message.receiverId! : message.senderId;
-        setUnreadCounts((prev) => {
-          const next = new Map(prev);
-          next.set(key, (next.get(key) ?? 0) + 1);
-          return next;
-        });
-      }
+    // The counts of other conversations are kept by lib/client/notifications.ts
+    const received = (chatId: string, message: Message) => {
+      if (current.current === chatId) setMessages((prev) => withMessages(prev, [message]));
     };
+    const onMessageReceived = ({ message }: { message: Message }) => {
+      const mine = message.senderId === currentUser?.id;
+      received(mine ? message.receiverId! : message.senderId, message);
+      if (!mine && useNotificationStore.getState().openChat === message.senderId) markChatRead(message.senderId);
+    };
+    const onGroupMessage = ({ message }: { message: Message }) => received(message.groupId!, message);
 
-    const onGroupMessage = ({ message }: { message: Message }) => {
-      if (message.senderId === currentUser?.id) return;
-      const isCurrent = activeChat?.type === 'group' && activeChat.group.id === message.groupId;
-
-      if (isCurrent) {
-        setMessages((prev) => [...prev, message]);
-      } else if (message.groupId) {
-        setUnreadCounts((prev) => {
-          const next = new Map(prev);
-          next.set(message.groupId!, (next.get(message.groupId!) ?? 0) + 1);
-          return next;
-        });
-      }
+    const onMembersChanged = ({ groupId, userId, disbanded }: { groupId?: string; userId?: string; disbanded?: boolean }) => {
+      if (groupId && (disbanded || userId === currentUser?.id) && current.current === groupId) setActiveChat(null);
+      fetchGroups();
+    };
+    // Messages that were sent while the connection was lost
+    const onConnect = () => {
+      fetchFriends();
+      fetchGroups();
+      if (activeChat) openMessages(activeChat);
     };
 
     socket.on('messenger:friend_request', onFriendRequest);
     socket.on('messenger:message_received', onMessageReceived);
     socket.on('group:message_received', onGroupMessage);
+    socket.on('group:member_joined', onMembersChanged);
+    socket.on('group:member_left', onMembersChanged);
+    socket.on('connect', onConnect);
 
     return () => {
       socket.off('messenger:friend_request', onFriendRequest);
       socket.off('messenger:message_received', onMessageReceived);
       socket.off('group:message_received', onGroupMessage);
+      socket.off('group:member_joined', onMembersChanged);
+      socket.off('group:member_left', onMembersChanged);
+      socket.off('connect', onConnect);
     };
-  }, [socket, activeChat, currentUser?.id]);
+  }, [socket, activeChat, currentUser?.id, openMessages]);
 
   // ─── Actions ────────────────────────────────────────────────────────────────
 
@@ -257,7 +315,6 @@ export default function Messenger() {
         setGroupName('');
         setSelectedMembers([]);
         setAddMode(null);
-        if (socket) socket.emit('group:join', { groupId: data.group.id });
       }
     } catch { /* */ }
   };
@@ -270,6 +327,8 @@ export default function Messenger() {
         body: JSON.stringify({ friendshipId, action }),
       });
       if (res.ok) {
+        const from = friendships.find((f) => f.id === friendshipId)?.userId;
+        if (from) useNotificationStore.getState().remove(requestFrom(from));
         if (action === 'REJECT') {
           setFriendships((prev) => prev.filter((f) => f.id !== friendshipId));
         } else {
@@ -298,11 +357,14 @@ export default function Messenger() {
         body: JSON.stringify(body),
       });
 
-      if (res.ok && activeChat.type === 'group') {
-        const data = await res.json();
-        setMessages((prev) => [...prev, data.message]);
-      }
-    } catch { /* */ }
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error);
+      if (current.current === chatIdOf(activeChat)) setMessages((prev) => withMessages(prev, [data.message]));
+    } catch (err) {
+      // Nothing that was written gets lost
+      setMessageInput((typed) => typed || content);
+      showToast({ type: 'error', message: (err as Error).message && !(err instanceof TypeError) ? (err as Error).message : 'The message could not be sent. Check your connection and try again' });
+    }
   };
 
   // ─── Helpers ────────────────────────────────────────────────────────────────
@@ -485,7 +547,7 @@ export default function Messenger() {
                   <div key={req.id} className="flex items-center justify-between p-2 rounded-lg hover:bg-white/5 transition-colors">
                     <div className="flex items-center gap-2 truncate">
                       <div className="w-8 h-8 rounded-full flex items-center justify-center shrink-0 text-xs font-bold" style={{ background: 'linear-gradient(135deg, #3b82f6, #8b5cf6)' }}>
-                        {other.displayName[0].toUpperCase()}
+                        {other.displayName[0]?.toUpperCase() ?? '?'}
                       </div>
                       <span className="text-xs truncate">{other.displayName}</span>
                     </div>
@@ -512,7 +574,7 @@ export default function Messenger() {
             <div>
               <div className="text-[10px] font-semibold text-zinc-500 mb-1.5 px-2 uppercase tracking-widest">Groups</div>
               {filteredGroups.map((group) => {
-                const unread = unreadCounts.get(group.id) ?? 0;
+                const unread = unreadCounts[group.id] ?? 0;
                 const isActive = activeChat?.type === 'group' && activeChat.group.id === group.id;
                 return (
                   <button
@@ -548,7 +610,7 @@ export default function Messenger() {
                 const friend = getOtherUser(friendship);
                 const online = isOnline(friend.id);
                 const presence = getPresence(friend.id);
-                const unread = unreadCounts.get(friend.id) ?? 0;
+                const unread = unreadCounts[friend.id] ?? 0;
                 const isActive = activeChat?.type === 'dm' && activeChat.user.id === friend.id;
                 return (
                   <button
@@ -558,7 +620,7 @@ export default function Messenger() {
                   >
                     <div className="relative">
                       <div className="w-8 h-8 rounded-full flex items-center justify-center shrink-0 text-xs font-bold" style={{ background: 'linear-gradient(135deg, #3b82f6, #06b6d4)' }}>
-                        {friend.displayName[0].toUpperCase()}
+                        {friend.displayName[0]?.toUpperCase() ?? '?'}
                       </div>
                       <div className={`absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full border-2 ${online ? 'bg-emerald-400' : 'bg-zinc-600'}`} style={{ borderColor: '#13131d' }} />
                     </div>
@@ -599,7 +661,7 @@ export default function Messenger() {
                   <>
                     <div className="relative">
                       <div className="w-9 h-9 rounded-full flex items-center justify-center text-sm font-bold" style={{ background: 'linear-gradient(135deg, #3b82f6, #06b6d4)' }}>
-                        {activeChat.user.displayName[0].toUpperCase()}
+                        {activeChat.user.displayName[0]?.toUpperCase() ?? '?'}
                       </div>
                       <div className={`absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full border-2 ${isOnline(activeChat.user.id) ? 'bg-emerald-400' : 'bg-zinc-600'}`} style={{ borderColor: '#0f0f17' }} />
                     </div>
@@ -633,7 +695,12 @@ export default function Messenger() {
             </div>
 
             {/* Messages */}
-            <div className="flex-1 overflow-y-auto px-4 py-4 space-y-3">
+            <div ref={messageList} className="flex-1 overflow-y-auto px-4 py-4 space-y-3" role="log" aria-label="Messages">
+              {hasOlder && (
+                <button onClick={loadOlder} disabled={loadingOlder} className="block mx-auto px-3 py-1 rounded-full text-xs text-zinc-300 hover:bg-white/10 disabled:opacity-50" style={{ border: '1px solid rgba(255,255,255,0.1)' }}>
+                  {loadingOlder ? 'Loading…' : 'Show older messages'}
+                </button>
+              )}
               {messages.length === 0 ? (
                 <div className="h-full flex items-center justify-center text-zinc-600 text-sm">
                   <div className="text-center">
@@ -642,10 +709,13 @@ export default function Messenger() {
                   </div>
                 </div>
               ) : (
-                messages.map((msg) => {
+                messages.map((msg, i) => {
                   const isMine = msg.senderId === currentUser?.id;
+                  const newDay = i === 0 || dayOf(messages[i - 1].createdAt) !== dayOf(msg.createdAt);
                   return (
-                    <div key={msg.id} className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}>
+                    <React.Fragment key={msg.id}>
+                    {newDay && <div className="text-center text-[11px] text-zinc-500">{dayOf(msg.createdAt)}</div>}
+                    <div className={`flex flex-col ${isMine ? 'items-end' : 'items-start'}`}>
                       {/* Show sender name in groups */}
                       {activeChat.type === 'group' && !isMine && msg.sender && (
                         <span className="text-[10px] text-zinc-500 mb-0.5 ml-1">{msg.sender.displayName}</span>
@@ -668,10 +738,10 @@ export default function Messenger() {
                         {new Date(msg.createdAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}
                       </span>
                     </div>
+                    </React.Fragment>
                   );
                 })
               )}
-              <div ref={messagesEndRef} />
             </div>
 
             {/* Input */}
@@ -687,11 +757,11 @@ export default function Messenger() {
                   form.append('file', file);
                   if (activeChat.type === 'dm') form.append('receiverId', activeChat.user.id);
                   else form.append('groupId', activeChat.group.id);
-                  await fetch('/api/social/messages', {
-                    method: 'POST',
-                    body: form,
-                  });
                   e.target.value = '';
+                  const res = await fetch('/api/social/messages', { method: 'POST', body: form }).catch(() => null);
+                  const data = await res?.json().catch(() => null);
+                  if (!res?.ok) return showToast({ type: 'error', message: data?.error ?? 'The file could not be sent' });
+                  if (current.current === chatIdOf(activeChat)) setMessages((prev) => withMessages(prev, [data.message]));
                 }} />
                 <input
                   type="text" value={messageInput}

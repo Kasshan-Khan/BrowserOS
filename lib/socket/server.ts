@@ -31,7 +31,6 @@ export const Rooms = {
   userNotifications: (userId: string) => `notify:${userId}`,
   session: (sessionId: string) => `session:${sessionId}`,
   collabSession: (sessionId: string) => `collab:session:${sessionId}`,
-  groupChat: (groupId: string) => `group:${groupId}`,
   doc: (nodeId: string) => `doc:${nodeId}`,
 } as const;
 
@@ -61,6 +60,7 @@ export const Events = {
 
   // Messenger
   MESSENGER_MESSAGE_RECEIVED: 'messenger:message_received',
+  MESSENGER_READ: 'messenger:read', // to the reader's own other devices
   MESSENGER_FRIEND_REQUEST: 'messenger:friend_request',
 
   // Presence
@@ -108,7 +108,7 @@ export const Events = {
 
 // ─── Redis keys for presence ──────────────────────────────────────────────────
 
-const ONLINE_USERS_KEY = 'online_users';
+export const ONLINE_USERS_KEY = 'online_users';
 
 export async function setUserOnline(userId: string): Promise<void> {
   await redis.sadd(ONLINE_USERS_KEY, userId);
@@ -160,18 +160,6 @@ async function canContact(userId: string, otherUserId: string): Promise<boolean>
   if (contactCache.size > 10_000) contactCache.clear();
   contactCache.set(key, { allowed, expires: Date.now() + CONTACT_CACHE_MS });
   return allowed;
-}
-
-async function isGroupMember(userId: string, groupId: string): Promise<boolean> {
-  const { prisma } = await import('@/lib/db');
-  const group = await prisma.groupChat.findFirst({
-    where: {
-      id: groupId,
-      OR: [{ ownerId: userId }, { members: { some: { userId } } }],
-    },
-    select: { id: true },
-  });
-  return !!group;
 }
 
 // ─── Initialize Socket.IO server ──────────────────────────────────────────────
@@ -372,14 +360,6 @@ export function initSocketIO(httpServer: HTTPServer): SocketIOServer {
     relayCallEvent('call:reject', Events.CALL_REJECT, () => ({}));
     relayCallEvent('call:end', Events.CALL_END, () => ({}));
 
-    // ─── Group chat room management ──────────────────────────────────────────
-
-    socket.on('group:join', safely('group:join', async ({ groupId }: { groupId?: unknown } = {}) => {
-      if (typeof groupId !== 'string' || !groupId) return;
-      if (!(await isGroupMember(userId, groupId))) return;
-      await socket.join(Rooms.groupChat(groupId));
-    }));
-
     // ─── Disconnect ──────────────────────────────────────────────────────────
 
     // Tell collab peers this user left (rooms are still known here)
@@ -545,10 +525,14 @@ export function emitMessengerEvent(userId: string, event: string, data: unknown)
   io.to(Rooms.userNotifications(userId)).emit(event, data);
 }
 
-export function emitToGroup(groupId: string, event: string, data: unknown): void {
+/**
+ * Tells the members of a group something. The caller passes who is a member now:
+ * someone who was removed gets nothing more, and nobody has to join first.
+ */
+export function emitToMembers(userIds: string[], event: string, data: unknown): void {
   const io = getIO();
-  if (!io) return;
-  io.to(Rooms.groupChat(groupId)).emit(event, data);
+  if (!io || userIds.length === 0) return;
+  io.to(userIds.map(Rooms.userNotifications)).emit(event, data);
 }
 
 export function emitCollabEvent(sessionId: string, event: string, data: unknown): void {

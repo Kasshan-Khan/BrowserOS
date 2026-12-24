@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/db';
 import { getSession } from '@/lib/auth/session';
-import { emitToUser, emitToGroup, Events } from '@/lib/socket/server';
+import { emitToMembers, Events } from '@/lib/socket/server';
+import { areFriends } from '@/lib/vfs/sharing';
 import { z } from 'zod';
 
 const createGroupSchema = z.object({
@@ -105,9 +106,7 @@ export async function POST(request: NextRequest) {
     });
 
     // Notify all members about the new group
-    for (const id of memberIds) {
-      emitToUser(id, Events.GROUP_MEMBER_JOINED, { group });
-    }
+    emitToMembers(memberIds, Events.GROUP_MEMBER_JOINED, { group });
 
     return NextResponse.json({ group }, { status: 201 });
   } catch (error: any) {
@@ -134,7 +133,8 @@ export async function PATCH(request: NextRequest) {
       return NextResponse.json({ error: 'Group not found' }, { status: 404 });
     }
 
-    const isMember = group.members.some((m) => m.userId === session.userId);
+    const members = group.members.map((m) => m.userId);
+    const isMember = members.includes(session.userId);
     if (!isMember) {
       return NextResponse.json({ error: 'Not a member of this group' }, { status: 403 });
     }
@@ -150,13 +150,18 @@ export async function PATCH(request: NextRequest) {
         if (group.members.length >= 10) {
           return NextResponse.json({ error: 'Group is full (max 10)' }, { status: 400 });
         }
+        if (members.includes(memberId)) {
+          return NextResponse.json({ error: 'Already a member' }, { status: 409 });
+        }
+        if (!(await areFriends(session.userId, memberId))) {
+          return NextResponse.json({ error: 'You can only add friends' }, { status: 403 });
+        }
 
         await prisma.groupMember.create({
           data: { groupId, userId: memberId },
         });
 
-        emitToUser(memberId, Events.GROUP_MEMBER_JOINED, { groupId, userId: memberId });
-        emitToGroup(groupId, Events.GROUP_MEMBER_JOINED, { groupId, userId: memberId });
+        emitToMembers([...members, memberId], Events.GROUP_MEMBER_JOINED, { groupId, userId: memberId });
 
         return NextResponse.json({ success: true });
       }
@@ -173,8 +178,7 @@ export async function PATCH(request: NextRequest) {
           where: { groupId, userId: memberId },
         });
 
-        emitToUser(memberId, Events.GROUP_MEMBER_LEFT, { groupId, userId: memberId });
-        emitToGroup(groupId, Events.GROUP_MEMBER_LEFT, { groupId, userId: memberId });
+        emitToMembers(members, Events.GROUP_MEMBER_LEFT, { groupId, userId: memberId });
 
         return NextResponse.json({ success: true });
       }
@@ -199,12 +203,12 @@ export async function PATCH(request: NextRequest) {
         if (group.ownerId === session.userId) {
           // If owner leaves, delete the group
           await prisma.groupChat.delete({ where: { id: groupId } });
-          emitToGroup(groupId, Events.GROUP_MEMBER_LEFT, { groupId, disbanded: true });
+          emitToMembers(members, Events.GROUP_MEMBER_LEFT, { groupId, disbanded: true });
         } else {
           await prisma.groupMember.deleteMany({
             where: { groupId, userId: session.userId },
           });
-          emitToGroup(groupId, Events.GROUP_MEMBER_LEFT, { groupId, userId: session.userId });
+          emitToMembers(members, Events.GROUP_MEMBER_LEFT, { groupId, userId: session.userId });
         }
 
         return NextResponse.json({ success: true });

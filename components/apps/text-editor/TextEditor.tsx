@@ -1,9 +1,13 @@
 'use client';
 
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useRef, useCallback, useDeferredValue, useMemo } from 'react';
 import type { AppWindowProps } from '@/registry/app-registry';
 import { notifyFsChanged, onFsChanged } from '@/lib/client/fs';
+import { LineNumbers, countLines, moveNumbers } from '@/components/files/LineNumbers';
 import { VersionHistory } from '@/components/files/VersionHistory';
+import { MarkdownPreview } from './MarkdownPreview';
+
+const isMarkdown = (name: string) => /\.(md|markdown)$/i.test(name);
 
 export default function TextEditor({ instanceId, appState, onStateChange, onClose }: AppWindowProps) {
   const [content, setContent] = useState((appState.content as string) ?? '');
@@ -16,7 +20,13 @@ export default function TextEditor({ instanceId, appState, onStateChange, onClos
   const [showHistory, setShowHistory] = useState(false);
   // Why the file cannot be edited: shared as view only, or gone
   const [locked, setLocked] = useState<'view-only' | 'gone' | null>(null);
+  // Typing into a file that is not there yet would replace what is in it
+  const [loaded, setLoaded] = useState(!fileId);
+  const [loadFailed, setLoadFailed] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
+  const numbersRef = useRef<HTMLPreElement>(null);
+  const wrap = appState.wrap !== false;
+  const preview = appState.preview === true && isMarkdown(fileName);
 
   // Edits made, and how many of them are saved. Text from the server is only
   // shown while there is nothing unsaved it could overwrite.
@@ -34,18 +44,27 @@ export default function TextEditor({ instanceId, appState, onStateChange, onClos
         const res = await fetch(`/api/fs/${fileId}`, { credentials: 'include' });
         if (closed) return;
         if (res.status === 403 || res.status === 404) return setLocked('gone');
-        if (!res.ok) return;
+        if (!res.ok) return setLoadFailed(true);
         const { data } = await res.json();
         if (closed) return;
+        setLoadFailed(false);
         setLocked(data.access === 'VIEWER' ? 'view-only' : null);
         setFileName(data.node.name);
         if (edits.current === at && savedEdits.current === at) setContent(data.node.content ?? '');
-      } catch { /* offline: keep what is shown */ }
+        setLoaded(true);
+      } catch { if (!closed) setLoadFailed(true); /* offline: keep what is shown */ }
     };
     load();
     const stop = onFsChanged(load);
     return () => { closed = true; stop(); };
   }, [fileId]);
+
+  // Windows from before kept a second copy of the file
+  useEffect(() => {
+    if (!fileId || !('content' in appState)) return;
+    const { content: _copy, ...rest } = appState;
+    onStateChange(rest);
+  }, [appState, fileId, onStateChange]);
 
   // Auto-save debounce
   const saveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -82,7 +101,8 @@ export default function TextEditor({ instanceId, appState, onStateChange, onClos
     edits.current++;
     setContent(value);
     setIsDirty(true);
-    onStateChange({ ...appState, content: value, fileId, fileName });
+    // Only a text without a file is kept in the window; a file has its own copy
+    if (!fileId) onStateChange({ ...appState, content: value, fileName });
 
     // Debounced auto-save
     if (fileId) {
@@ -116,7 +136,8 @@ export default function TextEditor({ instanceId, appState, onStateChange, onClos
         setIsDirty(false);
         setSaveError('');
         notifyFsChanged();
-        onStateChange({ ...appState, fileId: data.node.id, fileName: data.node.name, content });
+        const { content: _kept, ...rest } = appState;
+        onStateChange({ ...rest, fileId: data.node.id, fileName: data.node.name });
         setSaveMessage('Saved');
         setTimeout(() => setSaveMessage(''), 2000);
       } else {
@@ -140,7 +161,8 @@ export default function TextEditor({ instanceId, appState, onStateChange, onClos
     }
   }
 
-  const lineCount = content.split('\n').length;
+  const lineCount = useMemo(() => countLines(content), [content]);
+  const previewText = useDeferredValue(content);
   const charCount = content.length;
 
   return (
@@ -168,6 +190,25 @@ export default function TextEditor({ instanceId, appState, onStateChange, onClos
         {saveMessage && !saveError && (
           <span className="text-xs" style={{ color: '#a6e3a1' }}>{saveMessage}</span>
         )}
+        {isMarkdown(fileName) && (
+          <button
+            onClick={() => onStateChange({ ...appState, preview: !preview })}
+            aria-pressed={preview}
+            className="px-2.5 py-1 rounded text-xs hover:bg-white/10 transition-colors"
+            style={{ color: preview ? '#89b4fa' : undefined, background: preview ? 'rgba(137,180,250,0.15)' : undefined }}
+          >
+            Preview
+          </button>
+        )}
+        <button
+          onClick={() => onStateChange({ ...appState, wrap: !wrap })}
+          aria-pressed={wrap}
+          title={wrap ? 'Long lines are wrapped. Turn off to see line numbers' : 'Wrap long lines'}
+          className="px-2.5 py-1 rounded text-xs hover:bg-white/10 transition-colors"
+          style={{ color: wrap ? '#89b4fa' : undefined, background: wrap ? 'rgba(137,180,250,0.15)' : undefined }}
+        >
+          Wrap
+        </button>
         {fileId && !locked && (
           <button
             onClick={() => setShowHistory(true)}
@@ -199,24 +240,20 @@ export default function TextEditor({ instanceId, appState, onStateChange, onClos
       </div>
 
       {/* Editor */}
-      <div className="flex-1 overflow-hidden flex">
-        {/* Line numbers */}
-        <div
-          className="py-3 px-2 text-right text-xs leading-6 select-none flex-shrink-0 overflow-hidden"
-          style={{ background: 'rgba(0,0,0,0.15)', color: '#6c7086', minWidth: 40 }}
-        >
-          {Array.from({ length: lineCount }, (_, i) => (
-            <div key={i} style={{ height: 24 }}>{i + 1}</div>
-          ))}
-        </div>
+      <div className="@container flex-1 min-h-0 flex">
+        {/* Line numbers, moved along with the text. A wrapped line would take more than one. */}
+        {!wrap && <LineNumbers count={lineCount} numbers={numbersRef} className={preview ? '@max-xl:hidden' : ''} />}
 
         <textarea
           ref={textareaRef}
           value={content}
-          readOnly={locked !== null}
+          readOnly={locked !== null || !loaded}
+          wrap={wrap ? 'soft' : 'off'}
+          onScroll={moveNumbers(numbersRef)}
+          aria-label="Text"
           onChange={(e) => handleChange(e.target.value)}
           onKeyDown={handleKeyDown}
-          className="flex-1 resize-none outline-none p-3 font-mono text-sm leading-6"
+          className={`flex-1 min-w-0 resize-none outline-none p-3 font-mono text-sm leading-6 ${preview ? '@max-xl:hidden' : ''}`}
           style={{
             background: '#1e1e2e',
             color: '#cdd6f4',
@@ -224,8 +261,14 @@ export default function TextEditor({ instanceId, appState, onStateChange, onClos
             tabSize: 2,
           }}
           spellCheck={false}
-          placeholder="Start typing…"
+          placeholder={loaded ? 'Start typing…' : locked ? '' : loadFailed ? 'The file could not be loaded. Check your connection and open it again.' : 'Loading…'}
         />
+        {/* Next to the text when there is room, otherwise in its place */}
+        {preview && (
+          <div className="flex-1 min-w-0" style={{ borderLeft: '1px solid rgba(255,255,255,0.08)' }}>
+            <MarkdownPreview text={previewText} />
+          </div>
+        )}
       </div>
 
       {/* Status bar */}

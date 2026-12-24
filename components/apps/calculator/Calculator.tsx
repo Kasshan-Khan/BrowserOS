@@ -1,147 +1,138 @@
 'use client';
 
-import { useState } from 'react';
+import { useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { workOut } from '@/lib/search/calculate';
 import type { AppWindowProps } from '@/registry/app-registry';
 
-type Op = '+' | '-' | '×' | '÷' | null;
+interface Entry { sum: string; answer: string }
 
-export default function Calculator(_props: AppWindowProps) {
-  const [display, setDisplay] = useState('0');
-  const [firstOperand, setFirstOperand] = useState<number | null>(null);
-  const [operator, setOperator] = useState<Op>(null);
-  const [waitingForSecond, setWaitingForSecond] = useState(false);
-  const [history, setHistory] = useState<string[]>([]);
+const MAX_HISTORY = 30;
 
-  function inputDigit(digit: string) {
-    if (waitingForSecond) {
-      setDisplay(digit);
-      setWaitingForSecond(false);
-    } else {
-      setDisplay(display === '0' ? digit : display + digit);
+// What each button types; the ones without text do something else
+const BUTTONS: Array<{ label: string; types?: string; name?: string; look: 'number' | 'sign' | 'more' | 'equals' }> = [
+  { label: 'C', name: 'Clear', look: 'more' }, { label: '(', types: '(', look: 'more' }, { label: ')', types: ')', look: 'more' }, { label: '⌫', name: 'Delete the last character', look: 'more' },
+  { label: '√', types: '√(', name: 'Square root', look: 'more' }, { label: 'xʸ', types: '^', name: 'To the power of', look: 'more' }, { label: '%', types: '%', name: 'Percent', look: 'more' }, { label: '÷', types: '÷', name: 'Divided by', look: 'sign' },
+  { label: '7', types: '7', look: 'number' }, { label: '8', types: '8', look: 'number' }, { label: '9', types: '9', look: 'number' }, { label: '×', types: '×', name: 'Times', look: 'sign' },
+  { label: '4', types: '4', look: 'number' }, { label: '5', types: '5', look: 'number' }, { label: '6', types: '6', look: 'number' }, { label: '−', types: '−', name: 'Minus', look: 'sign' },
+  { label: '1', types: '1', look: 'number' }, { label: '2', types: '2', look: 'number' }, { label: '3', types: '3', look: 'number' }, { label: '+', types: '+', name: 'Plus', look: 'sign' },
+  { label: 'π', types: 'π', name: 'Pi', look: 'more' }, { label: '0', types: '0', look: 'number' }, { label: '.', types: '.', name: 'Point', look: 'number' }, { label: '=', name: 'Equals', look: 'equals' },
+];
+
+const LOOK = {
+  number: { background: 'rgba(255,255,255,0.08)', color: '#cdd6f4' },
+  more: { background: 'rgba(255,255,255,0.15)', color: '#cdd6f4' },
+  sign: { background: 'rgba(137,180,250,0.25)', color: '#b4d0fb' },
+  equals: { background: '#89b4fa', color: '#1e1e2e' },
+};
+
+/** 1234567.5 as 1,234,567.5; very large and small numbers stay as they are. */
+const readable = (value: string) => value.replace(/^(-?)(\d+)(?=\.|$)/, (_, sign: string, digits: string) => sign + digits.replace(/\B(?=(\d{3})+$)/g, ','));
+
+export default function Calculator({ appState, onStateChange }: AppWindowProps) {
+  const [sum, setSum] = useState('');
+  const [error, setError] = useState('');
+  const [answered, setAnswered] = useState(false); // the sum is the answer to the one before
+  const input = useRef<HTMLInputElement>(null);
+  // Where the cursor goes after a button; set together with the text, so fast typing stays in order
+  const cursor = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    if (cursor.current !== null) input.current?.setSelectionRange(cursor.current, cursor.current);
+    cursor.current = null;
+  }, [sum]);
+  const history = (appState.history as Entry[] | undefined) ?? [];
+
+  // The answer so far, while there is something to work out
+  const soFar = useMemo(() => {
+    if (answered || !/\d.*[-+×÷*/^%−]|[√(π]/.test(sum)) return '';
+    const answer = workOut(sum);
+    return 'value' in answer ? answer.value : '';
+  }, [answered, sum]);
+
+  function change(next: string) {
+    setSum(next);
+    setError('');
+    setAnswered(false);
+  }
+
+  /** Types at the cursor. After an answer, a number starts over and a sign goes on with it. */
+  function type(text: string) {
+    const field = input.current;
+    if (answered && /[\d.√π(]/.test(text[0])) change(text);
+    else {
+      const from = answered ? sum.length : field?.selectionStart ?? sum.length;
+      const to = answered ? sum.length : field?.selectionEnd ?? sum.length;
+      cursor.current = from + text.length;
+      change(sum.slice(0, from) + text + sum.slice(to));
+    }
+    // On a phone this would open the keyboard over the buttons
+    if (!window.matchMedia('(pointer: coarse)').matches) field?.focus();
+  }
+
+  function equals() {
+    if (!sum.trim() || answered) return;
+    const answer = workOut(sum);
+    if ('error' in answer) return setError(answer.error);
+    if (answer.value !== sum.trim()) {
+      onStateChange({ ...appState, history: [{ sum: sum.trim(), answer: answer.value }, ...history].slice(0, MAX_HISTORY) });
+    }
+    setSum(answer.value);
+    setError('');
+    setAnswered(true);
+  }
+
+  function press(button: (typeof BUTTONS)[number]) {
+    if (button.types) type(button.types);
+    else if (button.label === 'C') change('');
+    else if (button.label === '=') equals();
+    else if (answered) change('');
+    else {
+      const at = input.current?.selectionStart ?? sum.length;
+      const to = input.current?.selectionEnd ?? at;
+      const from = at === to ? Math.max(0, at - 1) : at;
+      cursor.current = from;
+      change(sum.slice(0, from) + sum.slice(to));
     }
   }
 
-  function inputDecimal() {
-    if (waitingForSecond) {
-      setDisplay('0.');
-      setWaitingForSecond(false);
-      return;
-    }
-    if (!display.includes('.')) {
-      setDisplay(display + '.');
-    }
+  function handleKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    const typed = ({ '*': '×', '/': '÷', '-': '−' } as Record<string, string>)[e.key];
+    if (e.key === 'Enter' || e.key === '=') { e.preventDefault(); equals(); }
+    else if (e.key === 'Escape') { e.preventDefault(); change(''); }
+    else if (typed) { e.preventDefault(); type(typed); }
+    else if (answered && /^[\d.(]$/.test(e.key)) { e.preventDefault(); type(e.key); }
   }
-
-  function handleOperator(op: Op) {
-    const current = parseFloat(display);
-
-    if (firstOperand !== null && !waitingForSecond) {
-      const result = calculate(firstOperand, current, operator);
-      setDisplay(String(result));
-      setFirstOperand(result);
-    } else {
-      setFirstOperand(current);
-    }
-
-    setOperator(op);
-    setWaitingForSecond(true);
-  }
-
-  function calculate(a: number, b: number, op: Op): number {
-    switch (op) {
-      case '+': return a + b;
-      case '-': return a - b;
-      case '×': return a * b;
-      case '÷': return b !== 0 ? a / b : 0;
-      default: return b;
-    }
-  }
-
-  function handleEquals() {
-    if (firstOperand === null || operator === null) return;
-    const second = parseFloat(display);
-    const result = calculate(firstOperand, second, operator);
-    const entry = `${firstOperand} ${operator} ${second} = ${result}`;
-    setHistory((prev) => [entry, ...prev.slice(0, 9)]);
-    setDisplay(String(parseFloat(result.toFixed(10))));
-    setFirstOperand(null);
-    setOperator(null);
-    setWaitingForSecond(false);
-  }
-
-  function handleClear() {
-    setDisplay('0');
-    setFirstOperand(null);
-    setOperator(null);
-    setWaitingForSecond(false);
-  }
-
-  function handleToggleSign() {
-    setDisplay(String(parseFloat(display) * -1));
-  }
-
-  function handlePercent() {
-    setDisplay(String(parseFloat(display) / 100));
-  }
-
-  const buttons = [
-    { label: 'C', action: handleClear, style: 'func' },
-    { label: '+/-', action: handleToggleSign, style: 'func' },
-    { label: '%', action: handlePercent, style: 'func' },
-    { label: '÷', action: () => handleOperator('÷'), style: 'op' },
-
-    { label: '7', action: () => inputDigit('7'), style: 'num' },
-    { label: '8', action: () => inputDigit('8'), style: 'num' },
-    { label: '9', action: () => inputDigit('9'), style: 'num' },
-    { label: '×', action: () => handleOperator('×'), style: 'op' },
-
-    { label: '4', action: () => inputDigit('4'), style: 'num' },
-    { label: '5', action: () => inputDigit('5'), style: 'num' },
-    { label: '6', action: () => inputDigit('6'), style: 'num' },
-    { label: '-', action: () => handleOperator('-'), style: 'op' },
-
-    { label: '1', action: () => inputDigit('1'), style: 'num' },
-    { label: '2', action: () => inputDigit('2'), style: 'num' },
-    { label: '3', action: () => inputDigit('3'), style: 'num' },
-    { label: '+', action: () => handleOperator('+'), style: 'op' },
-
-    { label: '0', action: () => inputDigit('0'), style: 'zero' },
-    { label: '.', action: inputDecimal, style: 'num' },
-    { label: '=', action: handleEquals, style: 'equals' },
-  ];
-
-  const styleMap: Record<string, React.CSSProperties> = {
-    func: { background: 'rgba(255,255,255,0.15)', color: '#cdd6f4' },
-    op: { background: '#89b4fa', color: '#1e1e2e' },
-    num: { background: 'rgba(255,255,255,0.08)', color: '#cdd6f4' },
-    zero: { background: 'rgba(255,255,255,0.08)', color: '#cdd6f4', gridColumn: 'span 2', justifyContent: 'flex-start', paddingLeft: 20 },
-    equals: { background: '#89b4fa', color: '#1e1e2e' },
-  };
 
   return (
     <div className="flex flex-col h-full" style={{ background: '#11111b', color: '#cdd6f4' }}>
-      {/* Display */}
-      <div className="px-4 pb-2 pt-4 text-right flex-shrink-0" style={{ borderBottom: '1px solid rgba(255,255,255,0.06)' }}>
-        {operator && (
-          <div className="text-sm mb-1" style={{ color: '#89b4fa' }}>
-            {firstOperand} {operator}
-          </div>
-        )}
-        <div className="text-4xl font-light tracking-tight truncate" title={display}>
-          {display.length > 9 ? parseFloat(display).toExponential(3) : display}
+      <ul aria-label="Earlier sums" className="flex-1 min-h-0 flex flex-col-reverse overflow-y-auto px-2 pt-2 text-sm">
+        {history.map((entry, i) => (
+          <li key={history.length - i}>
+            <button onClick={() => { change(entry.sum); input.current?.focus(); }} title="Use this sum again" className="w-full px-2 py-0.5 rounded text-right break-words hover:bg-white/10" style={{ color: '#a6adc8' }}>
+              {entry.sum} = <span style={{ color: '#cdd6f4' }}>{readable(entry.answer)}</span>
+            </button>
+          </li>
+        ))}
+      </ul>
+      <div className="px-4 py-2 flex-shrink-0" style={{ borderBottom: '1px solid rgba(255,255,255,0.06)' }}>
+        <input
+          ref={input} value={sum} onChange={(e) => change(e.target.value)} onKeyDown={handleKeyDown} maxLength={300}
+          autoFocus={typeof window !== 'undefined' && !window.matchMedia('(pointer: coarse)').matches}
+          inputMode="decimal" autoComplete="off" spellCheck={false} placeholder="0" aria-label="Sum" aria-invalid={!!error}
+          className="w-full bg-transparent text-right text-3xl font-light outline-none tabular-nums"
+        />
+        <div role="status" className="h-5 text-sm text-right truncate tabular-nums" style={{ color: error ? '#f38ba8' : '#a6adc8' }}>
+          {error || (answered ? readable(sum) !== sum && readable(sum) : soFar && `= ${readable(soFar)}`)}
         </div>
       </div>
-
-      {/* Buttons */}
-      <div className="flex-1 p-3 grid grid-cols-4 gap-2">
-        {buttons.map((btn, i) => (
+      <div className="p-3 grid grid-cols-4 gap-2 flex-shrink-0">
+        {BUTTONS.map((button) => (
           <button
-            key={i}
-            onClick={btn.action}
-            className="rounded-xl text-lg font-medium transition-all hover:brightness-110 active:scale-95 flex items-center justify-center"
-            style={styleMap[btn.style]}
+            key={button.label} aria-label={button.name} onClick={() => press(button)} onPointerDown={(e) => e.preventDefault() /* the cursor stays */}
+            className="h-11 rounded-xl text-lg font-medium hover:brightness-125 active:scale-95 transition"
+            style={LOOK[button.look]}
           >
-            {btn.label}
+            {button.label}
           </button>
         ))}
       </div>

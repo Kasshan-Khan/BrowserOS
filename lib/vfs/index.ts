@@ -8,6 +8,7 @@ import { DOC_MIME, isDocument } from '@/lib/docs/format';
 import { DRAWING_EXTENSION } from '@/lib/files';
 import { SNIPPET_BEFORE, SNIPPET_LENGTH, inJson, tidySnippet } from '@/lib/search/snippet';
 import { savePendingEdits } from '@/lib/docs/store';
+import { numberedName } from '@/lib/vfs/repair';
 import { descendantIds, insertCopies, insertNodes, nameTaken, newId, nodeColumns, rewriteDescendantPaths, subtree, type NewNode, type NodeCopy, type NodeInfo } from '@/lib/vfs/tree';
 import { copyObject, deleteObjects } from '@/lib/storage';
 import type { FsNode, FsNodeType } from '@prisma/client';
@@ -272,9 +273,29 @@ export async function copyNode(
   if (target?.chain.some((link) => link.id === nodeId)) throw new VfsError('Cannot copy a folder into itself');
   if (items.length > MAX_COPY_ITEMS) throw new VfsError(`Folders with more than ${MAX_COPY_ITEMS} items cannot be copied`);
 
-  const parent = target?.folder;
+  return copyItems(items, target?.folder ?? null, newName ?? `${node.name} (copy)`, userId);
+}
+
+/** Copies a file that someone sent to the user into their home folder. The caller checks that it was sent. */
+export async function receiveFile(userId: string, nodeId: string): Promise<FsNode> {
+  const [items, home] = await Promise.all([
+    subtree(nodeId),
+    prisma.fsNode.findFirst({ where: { ownerId: userId, parentId: null, name: 'home', type: 'DIRECTORY', isDeleted: false } }),
+  ]);
+  if (items[0]?.type !== 'FILE') throw new VfsError('The sender has deleted this file', 404);
+
+  const siblings = await prisma.fsNode.findMany({ where: { parentId: home?.id ?? null, ownerId: userId, isDeleted: false }, select: { name: true } });
+  const taken = new Set(siblings.map((n) => n.name));
+  let name = items[0].name;
+  for (let i = 2; taken.has(name); i++) name = numberedName(items[0].name, i);
+  return copyItems(items, home, name, userId);
+}
+
+/** Puts copies of an item and what is in it (from subtree()) into a folder, or at the top level. */
+async function copyItems(items: NodeInfo[], parent: FsNode | null, name: string, userId: string): Promise<FsNode> {
+  const nodeId = items[0].id;
+  const newParentId = parent?.id ?? null;
   const ownerId = parent?.ownerId ?? userId;
-  const name = newName ?? `${node.name} (copy)`;
   const total = (list: NodeInfo[]) => list.reduce((sum, item) => sum + item.size, 0);
   const uploads = items.filter((item) => item.storageKey);
   const [existing] = await Promise.all([

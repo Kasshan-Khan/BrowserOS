@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { copyObject } from '@/lib/storage';
 import { prisma } from '@/lib/db';
 import { getSession } from '@/lib/auth/session';
 import { emitToUser, emitFsEvent, Events } from '@/lib/socket/server';
+import { receiveFile, VfsError } from '@/lib/vfs';
 import { z } from 'zod';
 
 const initiateSchema = z.object({
@@ -138,74 +138,28 @@ export async function PATCH(request: NextRequest) {
       return NextResponse.json({ success: true });
     }
 
-    // ACCEPT — Copy the file to receiver's home directory
-    const sourceFile = await prisma.fsNode.findUnique({
-      where: { id: transfer.fileNodeId },
-    });
+    // ACCEPT — Copy the file to the receiver's home folder. Taken first, so
+    // that two clicks do not copy it twice; given back if copying fails
+    const { count } = await prisma.fileTransfer.updateMany({ where: { id: transferId, status: 'PENDING' }, data: { status: 'ACCEPTED' } });
+    if (count === 0) return NextResponse.json({ error: 'Transfer already processed' }, { status: 400 });
 
-    if (!sourceFile) {
-      return NextResponse.json({ error: 'Source file no longer exists' }, { status: 404 });
+    let node;
+    try {
+      node = await receiveFile(session.userId, transfer.fileNodeId);
+    } catch (error) {
+      await prisma.fileTransfer.update({ where: { id: transferId }, data: { status: 'PENDING' } });
+      if (error instanceof VfsError) return NextResponse.json({ error: error.message }, { status: error.status });
+      throw error;
     }
-
-    // Find receiver's home directory
-    const homeDir = await prisma.fsNode.findFirst({
-      where: {
-        ownerId: session.userId,
-        type: 'DIRECTORY',
-        name: 'home',
-        parentId: null,
-      },
-    });
-
-    // Create a copy of the file in receiver's filesystem
-    let newNode = await prisma.fsNode.create({
-      data: {
-        name: sourceFile.name,
-        type: 'FILE',
-        ownerId: session.userId,
-        parentId: homeDir?.id ?? null,
-        content: sourceFile.content,
-        mimeType: sourceFile.mimeType,
-        size: sourceFile.size,
-        path: homeDir ? `${homeDir.path}/${sourceFile.name}` : `/${sourceFile.name}`,
-      },
-    });
-
-    // Uploaded file: the receiver gets their own stored copy
-    if (sourceFile.storageKey) {
-      const key = `${session.userId}/${newNode.id}`;
-      try {
-        await copyObject(sourceFile.storageKey, key);
-      } catch (error) {
-        await prisma.fsNode.delete({ where: { id: newNode.id } }).catch(() => {});
-        throw error;
-      }
-      newNode = await prisma.fsNode.update({ where: { id: newNode.id }, data: { storageKey: key } });
-    }
-
-    await prisma.fsPermission.create({
-      data: {
-        nodeId: newNode.id,
-        userId: session.userId,
-        level: 'OWNER',
-        grantedBy: session.userId,
-      },
-    });
-
-    emitFsEvent(session.userId, Events.FS_NODE_CREATED, { node: newNode });
-
-    // Update transfer status
-    await prisma.fileTransfer.update({
-      where: { id: transferId },
-      data: { status: 'COMPLETED', completedAt: new Date() },
-    });
+    emitFsEvent(session.userId, Events.FS_NODE_CREATED, { node: { ...node, content: null } });
+    await prisma.fileTransfer.update({ where: { id: transferId }, data: { status: 'COMPLETED', completedAt: new Date() } });
 
     emitToUser(transfer.senderId, Events.AIRDROP_COMPLETE, {
       transferId,
       fileName: transfer.fileName,
     });
 
-    return NextResponse.json({ success: true });
+    return NextResponse.json({ success: true, node: { id: node.id, name: node.name, path: node.path } });
   } catch (error: any) {
     if (error.name === 'ZodError') return NextResponse.json({ error: 'Invalid input' }, { status: 400 });
     return NextResponse.json({ error: 'Failed to process transfer' }, { status: 500 });

@@ -2,6 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { notifyFsChanged } from '@/lib/client/fs';
+import { showToast } from '@/components/ui/Toast';
 import { registerNotifications } from '@/lib/client/notifications';
 import type { Socket } from 'socket.io-client';
 import { applyLayout } from '@/lib/client/desktop-sync';
@@ -92,16 +93,8 @@ function trackConnection(socket: Socket): () => void {
  * Store actions are read with getState(), so nothing here depends on React.
  */
 function registerGlobalHandlers(socket: Socket): void {
-  socket.on('connect', () => {
-    console.log('[Socket.IO] Connected:', socket.id);
-  });
-
   socket.on('connect_error', (err) => {
     console.warn('[Socket.IO] Connection error:', err.message);
-  });
-
-  socket.on('disconnect', (reason) => {
-    console.log('[Socket.IO] Disconnected:', reason);
   });
 
   // Desktop sync events
@@ -146,6 +139,7 @@ function registerGlobalHandlers(socket: Socket): void {
   socket.on('collab:invite', (inviteData: any) => {
     const app = appRegistry.get('collab-editor');
     if (app) {
+      showToast({ type: 'info', message: `${inviteData.fromDisplayName ?? 'A friend'} invited you to edit "${inviteData.fileName}" together`, duration: 6000 });
       useWindowStore.getState().openWindow({
         instanceId: `collab-${inviteData.sessionId}`, // one window per session
         appId: 'collab-editor',
@@ -161,25 +155,6 @@ function registerGlobalHandlers(socket: Socket): void {
           fileName: inviteData.fileName,
           collabSession: inviteData, // pass the whole session object
         },
-      });
-    }
-  });
-
-  // AirDrop requests
-  socket.on('airdrop:request', () => {
-    const app = appRegistry.get('airdrop');
-    if (app) {
-      useWindowStore.getState().openWindow({
-        instanceId: 'airdrop-main',
-        appId: 'airdrop',
-        title: app.name,
-        x: Math.round(window.innerWidth / 2 - app.defaultSize.width / 2),
-        y: Math.round(window.innerHeight / 2 - app.defaultSize.height / 2),
-        width: app.defaultSize.width,
-        height: app.defaultSize.height,
-        isMinimized: false,
-        isMaximized: false,
-        appState: {},
       });
     }
   });

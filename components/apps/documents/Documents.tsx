@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { format } from 'date-fns';
 import type { AppWindowProps } from '@/registry/app-registry';
-import { useLiveSocket } from '@/hooks/useSocket';
+import { useSocket } from '@/hooks/useSocket';
 import { useWindowStore } from '@/store/window.store';
 import { createDocument, documentTitle, findHomeFolder, onFsChanged } from '@/lib/client/fs';
 import { DOC_EXTENSION, isDocument } from '@/lib/docs/format';
@@ -11,7 +11,7 @@ import type { FsNodeClient } from '@/store/fs.store';
 import { DocumentEditor } from './DocumentEditor';
 
 export default function Documents({ instanceId, appState, onStateChange }: AppWindowProps) {
-  const socket = useLiveSocket();
+  const socket = useSocket();
   const updateTitle = useWindowStore((s) => s.updateTitle);
   const fileId = (appState.fileId as string | undefined) ?? null;
 

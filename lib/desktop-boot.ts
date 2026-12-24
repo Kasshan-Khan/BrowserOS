@@ -59,17 +59,18 @@ async function desktopFolder(userId: string) {
   return { desktop: folder ? { home, folder, files: at(2) } : null, calendarId: at(3)[0]?.id ?? null };
 }
 
-/** Who is online, who wrote while the user was away, and who asks to be a friend. */
+/** Who is online, who wrote or sent files while the user was away, and who asks to be a friend. */
 export async function peopleOf(userId: string): Promise<Pick<DesktopBoot, 'onlineFriends' | 'waiting'>> {
-  const people = await prisma.$queryRaw<Array<{ id: string; name: string; isFriend: boolean; unread: number }>>`
+  const people = await prisma.$queryRaw<Array<{ id: string; name: string; isFriend: boolean; unread: number; files: number }>>`
     SELECT u.id, u."displayName" AS name, f.status = 'ACCEPTED' AS "isFriend",
-      (SELECT count(*)::int FROM messages m WHERE m."senderId" = u.id AND m."receiverId" = ${userId} AND NOT m."isRead") AS unread
+      (SELECT count(*)::int FROM messages m WHERE m."senderId" = u.id AND m."receiverId" = ${userId} AND NOT m."isRead") AS unread,
+      (SELECT count(*)::int FROM file_transfers t WHERE t."senderId" = u.id AND t."receiverId" = ${userId} AND t.status = 'PENDING') AS files
     FROM friendships f JOIN users u ON u.id = CASE WHEN f."userId" = ${userId} THEN f."friendId" ELSE f."userId" END
     WHERE (f.status = 'ACCEPTED' AND ${userId} IN (f."userId", f."friendId")) OR (f.status = 'PENDING' AND f."friendId" = ${userId})`;
   const friends = people.filter((p) => p.isFriend).map((p) => p.id);
   const online = friends.length > 0 ? await redis.smismember(ONLINE_USERS_KEY, ...friends) : [];
   return {
     onlineFriends: friends.filter((_, i) => online[i] === 1),
-    waiting: people.filter((p) => !p.isFriend || p.unread > 0),
+    waiting: people.filter((p) => !p.isFriend || p.unread > 0 || p.files > 0),
   };
 }

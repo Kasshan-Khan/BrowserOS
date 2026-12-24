@@ -21,6 +21,7 @@ import { initDocs, registerDocHandlers } from '@/lib/socket/docs';
 
 const globalForSocket = globalThis as unknown as {
   io: SocketIOServer | undefined;
+  contacts: Map<string, { allowed: boolean; expires: number }> | undefined;
 };
 
 // ─── Room name builders ───────────────────────────────────────────────────────
@@ -61,7 +62,9 @@ export const Events = {
   // Messenger
   MESSENGER_MESSAGE_RECEIVED: 'messenger:message_received',
   MESSENGER_READ: 'messenger:read', // to the reader's own other devices
+  MESSENGER_MESSAGE_DELETED: 'messenger:message_deleted', // in a conversation or a group
   MESSENGER_FRIEND_REQUEST: 'messenger:friend_request',
+  MESSENGER_FRIEND_REMOVED: 'messenger:friend_removed',
 
   // Presence
   PRESENCE_ONLINE: 'presence:online',
@@ -131,11 +134,16 @@ export async function isUserOnline(userId: string): Promise<boolean> {
 const CONTACT_CACHE_MS = 60_000;
 // How often a connected socket checks that its session is still valid
 const SESSION_CHECK_INTERVAL_MS = 5 * 60_000;
-const contactCache = new Map<string, { allowed: boolean; expires: number }>();
+// Shared by server.ts and the routes, which each load this file
+const contactCache = (globalForSocket.contacts ??= new Map());
+const contactKey = (a: string, b: string) => (a < b ? `${a}:${b}` : `${b}:${a}`);
+
+/** After two users became friends, or stopped being friends. */
+export const forgetContact = (a: string, b: string): void => void contactCache.delete(contactKey(a, b));
 
 /** True when two users are friends or share a group chat (cached briefly). */
 async function canContact(userId: string, otherUserId: string): Promise<boolean> {
-  const key = userId < otherUserId ? `${userId}:${otherUserId}` : `${otherUserId}:${userId}`;
+  const key = contactKey(userId, otherUserId);
   const cached = contactCache.get(key);
   if (cached && cached.expires > Date.now()) return cached.allowed;
 

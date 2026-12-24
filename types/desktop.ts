@@ -23,6 +23,6 @@ export interface DesktopBoot {
   /** The file of the user's calendar, if there is one */
   calendarId: string | null;
   onlineFriends: string[];
-  /** Friends with unread messages, and people who ask to be a friend */
-  waiting: Array<{ id: string; name: string; isFriend: boolean; unread: number }>;
+  /** Friends with unread messages or files to accept, and people who ask to be a friend */
+  waiting: Array<{ id: string; name: string; isFriend: boolean; unread: number; files: number }>;
 }

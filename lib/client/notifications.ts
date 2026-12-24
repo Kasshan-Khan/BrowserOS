@@ -2,9 +2,11 @@ import type { Socket } from 'socket.io-client';
 import { showToast } from '@/components/ui/Toast';
 import { documentTitle, openNode } from '@/lib/client/fs';
 import { openApp } from '@/lib/client/open-app';
+import { usePresenceStore } from '@/store/presence.store';
 import { useAuthStore } from '@/store/auth.store';
-import { messagesFrom, messageText, requestFrom, useNotificationStore, type Notification } from '@/store/notifications.store';
+import { filesFrom, messagesFrom, messageText, requestFrom, useNotificationStore, type Notification } from '@/store/notifications.store';
 import { useWindowStore } from '@/store/window.store';
+import type { DesktopBoot } from '@/types/desktop';
 
 /** Opens what a notification is about. */
 export async function openNotification({ id, appId, chatId, nodeId }: Omit<Notification, 'at' | 'seen'>): Promise<void> {
@@ -60,6 +62,17 @@ function messageArrived(chatId: string, chatName: string, { content, sender }: I
   notify({ id: messagesFrom(chatId), icon: '💬', text: messageText(chatName, count), appId: 'messenger', chatId }, `${from}: ${shorten(content)}`);
 }
 
+/** Asks what is waiting. `about`: this friend may have nothing waiting now. */
+async function catchUp(about?: string): Promise<void> {
+  const res = await fetch('/api/social/waiting', { credentials: 'include' }).catch(() => null);
+  const body = res?.ok ? await res.json().catch(() => null) : null;
+  if (!body) return;
+  const { waiting } = body.data as Pick<DesktopBoot, 'waiting'>;
+  const store = useNotificationStore.getState();
+  if (about && !waiting.some((p) => p.id === about && p.unread > 0)) store.readChat(about);
+  store.catchUp(waiting);
+}
+
 export function registerNotifications(socket: Socket): void {
   const me = () => useAuthStore.getState().user?.id;
 
@@ -86,14 +99,27 @@ export function registerNotifications(socket: Socket): void {
   socket.on('doc:commented', ({ nodeId, name, from }: { nodeId: string; name: string; from: string }) =>
     notify({ id: `comment:${nodeId}`, icon: '📝', text: `${from} commented on "${documentTitle(name)}"`, appId: 'documents', nodeId }));
 
+  socket.on('airdrop:request', ({ transfer }: { transfer: { fileName: string; sender: Person } }) =>
+    notify({ id: filesFrom(transfer.sender.id), icon: '📡', text: `${transfer.sender.displayName} wants to send you "${transfer.fileName}"`, appId: 'airdrop' }));
+
+  // No longer friends: nothing of theirs is waiting any more
+  socket.on('messenger:friend_removed', ({ userId, friendId }: { userId: string; friendId: string }) => {
+    const other = userId === me() ? friendId : userId;
+    const store = useNotificationStore.getState();
+    store.readChat(other);
+    store.remove(requestFrom(other));
+    usePresenceStore.getState().setOffline(other);
+  });
+  // A deleted message is not waiting any more either
+  socket.on('messenger:message_deleted', ({ senderId, receiverId }: { senderId: string; receiverId: string | null }) => {
+    if (receiverId === me() && useNotificationStore.getState().unread[senderId]) void catchUp(senderId);
+  });
+
   // Messages that were sent while the connection was lost
   let connectedBefore = false;
   socket.on('connect', () => {
     if (connectedBefore) {
-      fetch('/api/social/waiting', { credentials: 'include' })
-        .then((res) => (res.ok ? res.json() : null))
-        .then((body) => { if (body) useNotificationStore.getState().catchUp(body.data.waiting); })
-        .catch(() => {});
+      void catchUp();
     }
     connectedBefore = true;
   });

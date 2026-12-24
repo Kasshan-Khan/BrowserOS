@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/db';
 import { getSession } from '@/lib/auth/session';
 import { guestRefusal } from '@/lib/auth/guest';
-import { emitMessengerEvent, Events } from '@/lib/socket/server';
+import { emitMessengerEvent, emitToMembers, Events, forgetContact } from '@/lib/socket/server';
 import { z } from 'zod';
 
 export async function GET(request: NextRequest) {
@@ -166,6 +166,7 @@ export async function PATCH(request: NextRequest) {
       },
     });
 
+    forgetContact(updated.userId, updated.friendId);
     // Notify the original sender that it was accepted
     emitMessengerEvent(updated.userId, Events.MESSENGER_FRIEND_REQUEST, { friendship: updated });
 
@@ -174,5 +175,29 @@ export async function PATCH(request: NextRequest) {
     if (error.message === 'Unauthorized') return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
     if (error.name === 'ZodError') return NextResponse.json({ error: 'Invalid input' }, { status: 400 });
     return NextResponse.json({ error: 'Failed to update request' }, { status: 500 });
+  }
+}
+
+// DELETE /api/social/friends?id=xxx — Stops being friends, or takes back a request.
+// Messages are kept: they are there again if the two become friends again.
+export async function DELETE(request: NextRequest) {
+  try {
+    const session = await getSession();
+    if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+
+    const id = new URL(request.url).searchParams.get('id') ?? '';
+    const friendship = await prisma.friendship.findUnique({ where: { id } });
+    if (!friendship || ![friendship.userId, friendship.friendId].includes(session.userId)) {
+      return NextResponse.json({ error: 'Friendship not found' }, { status: 404 });
+    }
+
+    await prisma.friendship.deleteMany({ where: { id } });
+    forgetContact(friendship.userId, friendship.friendId);
+    emitToMembers([friendship.userId, friendship.friendId], Events.MESSENGER_FRIEND_REMOVED, {
+      friendshipId: id, userId: friendship.userId, friendId: friendship.friendId,
+    });
+    return NextResponse.json({ success: true });
+  } catch {
+    return NextResponse.json({ error: 'Failed to remove the friend' }, { status: 500 });
   }
 }

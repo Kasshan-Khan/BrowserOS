@@ -40,6 +40,8 @@ interface NotificationState {
 export const messagesFrom = (chatId: string) => `messages:${chatId}`;
 export const requestFrom = (userId: string) => `request:${userId}`;
 
+export const filesFrom = (userId: string) => `files:${userId}`;
+
 export const messageText = (from: string, count: number) =>
   count <= 1 ? `New message from ${from}` : `${count} new messages from ${from}`;
 
@@ -50,7 +52,7 @@ export const useNotificationStore = create<NotificationState>((set) => ({
   wantedChat: null,
 
   catchUp: (waiting) => set((s) => {
-    const fresh = waiting.map((p): Notification => ({
+    const fresh = waiting.filter((p) => !p.isFriend || p.unread > 0).map((p): Notification => ({
       id: p.isFriend ? messagesFrom(p.id) : requestFrom(p.id),
       icon: p.isFriend ? '💬' : '👋',
       text: p.isFriend ? messageText(p.name, p.unread) : `${p.name} wants to be your friend`,
@@ -59,11 +61,14 @@ export const useNotificationStore = create<NotificationState>((set) => ({
       appId: 'messenger',
       ...(p.isFriend && { chatId: p.id }),
     }));
+    for (const p of waiting) {
+      if (p.files > 0) fresh.push({ id: filesFrom(p.id), icon: '📡', text: `${p.name} wants to send you ${p.files === 1 ? 'a file' : `${p.files} files`}`, at: Date.now(), seen: false, appId: 'airdrop' });
+    }
     // What is known already keeps its time, and stays seen
     const known = new Map(s.items.map((i) => [i.id, i]));
     const items = fresh.map((item) => (known.get(item.id)?.text === item.text ? known.get(item.id)! : item));
     return {
-      unread: { ...s.unread, ...Object.fromEntries(waiting.filter((p) => p.isFriend).map((p) => [p.id, p.unread])) },
+      unread: { ...s.unread, ...Object.fromEntries(waiting.filter((p) => p.unread > 0).map((p) => [p.id, p.unread])) },
       items: [...items, ...s.items.filter((i) => !fresh.some((f) => f.id === i.id))].slice(0, MAX_KEPT),
     };
   }),

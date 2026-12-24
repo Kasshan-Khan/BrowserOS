@@ -1,9 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { prisma } from '@/lib/db';
 import { getSession } from '@/lib/auth/session';
-import { emitFsEvent, emitMessengerEvent, emitToMembers, Events } from '@/lib/socket/server';
+import { emitFsEvent, emitMessengerEvent, emitToMembers, Events, refreshDocRooms } from '@/lib/socket/server';
 import { createNode } from '@/lib/vfs';
-import { areFriends } from '@/lib/vfs/sharing';
+import { areFriends, unshareNode } from '@/lib/vfs/sharing';
 import { numberedName } from '@/lib/vfs/repair';
 import { decodeText, isTextFile } from '@/lib/files';
 import { z } from 'zod';
@@ -203,5 +203,36 @@ export async function POST(request: NextRequest) {
   } catch (error: any) {
     if (error.name === 'ZodError') return NextResponse.json({ error: 'Invalid input' }, { status: 400 });
     return NextResponse.json({ error: 'Failed to send message' }, { status: 500 });
+  }
+}
+
+// DELETE /api/social/messages?id=xxx — Deletes an own message, for everyone.
+// A file that was sent with it stays with the sender, but the others lose it.
+export async function DELETE(request: NextRequest) {
+  try {
+    const session = await getSession();
+    if (!session) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 });
+
+    const id = new URL(request.url).searchParams.get('id') ?? '';
+    const message = await prisma.message.findUnique({
+      where: { id },
+      select: { senderId: true, receiverId: true, groupId: true, attachmentId: true, group: { select: { members: { select: { userId: true } } } } },
+    });
+    if (!message || message.senderId !== session.userId) return NextResponse.json({ error: 'Message not found' }, { status: 404 });
+
+    await prisma.message.deleteMany({ where: { id } });
+    const { receiverId, groupId, attachmentId } = message;
+    const others = (receiverId ? [receiverId] : message.group?.members.map((m) => m.userId) ?? []).filter((userId) => userId !== session.userId);
+    if (attachmentId) {
+      for (const userId of others) {
+        // It may be deleted, or not shared with them any more
+        await unshareNode(session.userId, attachmentId, userId).then(() => emitFsEvent(userId, Events.FS_SHARES_CHANGED, {}), () => {});
+      }
+      void refreshDocRooms(others, [attachmentId]);
+    }
+    emitToMembers([session.userId, ...others], Events.MESSENGER_MESSAGE_DELETED, { id, senderId: session.userId, receiverId, groupId });
+    return NextResponse.json({ success: true });
+  } catch {
+    return NextResponse.json({ error: 'Failed to delete the message' }, { status: 500 });
   }
 }

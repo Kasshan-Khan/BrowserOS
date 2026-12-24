@@ -3,16 +3,21 @@
 import { useState } from 'react';
 import type { AppWindowProps } from '@/registry/app-registry';
 import { useDesktopStore } from '@/store/desktop.store';
+import { saveLayout } from '@/lib/client/desktop-sync';
 import { useAuthStore } from '@/store/auth.store';
 import { WALLPAPERS } from '@/components/desktop/Wallpaper';
 import { appRegistry } from '@/registry/app-registry';
 import { useIsMobile } from '@/hooks/useIsMobile';
+import { DisplayName } from './DisplayName';
+import { KeyboardSettings } from './KeyboardSettings';
+import { PictureWallpaper } from './PictureWallpaper';
 import { SecuritySettings } from './SecuritySettings';
+import { StorageSettings } from './StorageSettings';
 
-type Section = 'appearance' | 'desktop' | 'account' | 'security' | 'about';
+type Section = 'appearance' | 'desktop' | 'keyboard' | 'storage' | 'account' | 'security' | 'about';
 
 export default function Settings({ instanceId, appState, onStateChange }: AppWindowProps) {
-  const [section, setSection] = useState<Section>((appState.section as Section) ?? 'appearance');
+  const section = (appState.section as Section | undefined) ?? 'appearance'; // the search opens a page too
   const { wallpaper, setWallpaper, taskbarApps, addToTaskbar, removeFromTaskbar } = useDesktopStore();
   const user = useAuthStore((s) => s.user);
   const [saveMsg, setSaveMsg] = useState('');
@@ -20,19 +25,15 @@ export default function Settings({ instanceId, appState, onStateChange }: AppWin
 
   async function saveWallpaper(wp: string) {
     setWallpaper(wp);
-    await fetch('/api/desktop/layout', {
-      method: 'PUT',
-      headers: { 'Content-Type': 'application/json' },
-      credentials: 'include',
-      body: JSON.stringify({ wallpaper: wp }),
-    });
-    setSaveMsg('Saved!');
+    setSaveMsg((await saveLayout()) ? 'Saved!' : 'Not saved: no connection');
     setTimeout(() => setSaveMsg(''), 2000);
   }
 
   const navItems: { id: Section; icon: string; label: string }[] = [
     { id: 'appearance', icon: '🎨', label: 'Appearance' },
     { id: 'desktop', icon: '🖥️', label: 'Desktop' },
+    { id: 'keyboard', icon: '⌨️', label: 'Keyboard' },
+    { id: 'storage', icon: '💾', label: 'Storage' },
     { id: 'account', icon: '👤', label: 'Account' },
     { id: 'security', icon: '🔒', label: 'Security' },
     { id: 'about', icon: 'ℹ️', label: 'About' },
@@ -51,7 +52,7 @@ export default function Settings({ instanceId, appState, onStateChange }: AppWin
         {navItems.map((item) => (
           <button
             key={item.id}
-            onClick={() => { setSection(item.id); onStateChange({ ...appState, section: item.id }); }}
+            onClick={() => onStateChange({ ...appState, section: item.id })}
             className={`flex items-center text-sm text-left transition-colors hover:bg-white/10 rounded-lg flex-shrink-0 ${isMobile ? 'gap-1.5 px-3 py-2 mx-0.5' : 'gap-3 px-4 py-2.5 mx-2'}`}
             style={{
               background: section === item.id ? 'rgba(137,180,250,0.15)' : 'transparent',
@@ -100,6 +101,7 @@ export default function Settings({ instanceId, appState, onStateChange }: AppWin
                 ))}
               </div>
             </div>
+            <PictureWallpaper />
           </div>
         )}
 
@@ -145,7 +147,7 @@ export default function Settings({ instanceId, appState, onStateChange }: AppWin
                     className="w-12 h-12 rounded-full flex items-center justify-center text-xl font-bold flex-shrink-0"
                     style={{ background: '#89b4fa', color: '#1e1e2e' }}
                   >
-                    {user.displayName[0].toUpperCase()}
+                    {user.displayName[0]?.toUpperCase() ?? '?'}
                   </div>
                   <div>
                     <p className="font-medium">{user.displayName}</p>
@@ -156,10 +158,15 @@ export default function Settings({ instanceId, appState, onStateChange }: AppWin
                 <div className="p-3 rounded-lg text-xs" style={{ background: 'rgba(255,255,255,0.04)', color: '#6c7086' }}>
                   Role: <span style={{ color: '#89b4fa' }}>{user.role}</span>
                 </div>
+                <DisplayName />
               </div>
             )}
           </div>
         )}
+
+        {section === 'keyboard' && <KeyboardSettings />}
+
+        {section === 'storage' && <StorageSettings />}
 
         {section === 'security' && <SecuritySettings />}
 

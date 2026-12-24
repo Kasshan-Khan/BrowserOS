@@ -1,5 +1,11 @@
 import { z } from 'zod';
 
+const displayName = z
+  .string()
+  .trim() // first: a name of only spaces is none
+  .min(1, 'Display name is required')
+  .max(60, 'Display name too long');
+
 export const signupSchema = z.object({
   email: z
     .string()
@@ -14,11 +20,7 @@ export const signupSchema = z.object({
       /^[a-zA-Z0-9_-]+$/,
       'Username can only contain letters, numbers, underscores, and hyphens'
     ),
-  displayName: z
-    .string()
-    .min(1, 'Display name is required')
-    .max(60, 'Display name too long')
-    .trim(),
+  displayName,
   password: z
     .string()
     .min(8, 'Password must be at least 8 characters')
@@ -54,3 +56,5 @@ export type SignupInput = z.infer<typeof signupSchema>;
 export type LoginInput = z.infer<typeof loginSchema>;
 export type PasswordResetRequestInput = z.infer<typeof passwordResetRequestSchema>;
 export type PasswordResetInput = z.infer<typeof passwordResetSchema>;
+
+export const profileSchema = z.object({ displayName });

@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { AppWindowProps } from '@/registry/app-registry';
+import { DeleteButton } from '@/components/files/FileList';
 import { useIsMobile } from '@/hooks/useIsMobile';
 import { showToast } from '@/components/ui/Toast';
 import { createTextFile, deleteNodes, ensureHomeFolder, listFolder, notifyFsChanged, onFsChanged, type NodeRef } from '@/lib/client/fs';
@@ -207,25 +208,21 @@ export default function Notes({ instanceId, appState, onStateChange }: AppWindow
                 <div
                   key={note.id}
                   role="listitem"
-                  className="group relative"
+                  className="relative"
                   style={{
                     background: selectedId === note.id ? 'rgba(137,180,250,0.15)' : 'transparent',
                     borderLeft: selectedId === note.id ? '2px solid #89b4fa' : '2px solid transparent',
                   }}
                 >
-                  <button onClick={() => select(note.id)} className="w-full text-left pl-3 pr-8 py-2 cursor-default">
+                  <button onClick={() => select(note.id)} className="w-full text-left pl-3 pr-9 py-2 cursor-default">
                     <span className="block text-sm font-medium truncate">{noteLabel(note.name)}</span>
                     <span className="block text-xs truncate mt-0.5" style={{ color: '#a6adc8' }}>
                       {note.updatedAt && new Date(note.updatedAt).toLocaleDateString()}
                     </span>
                   </button>
-                  <button
-                    onClick={() => void deleteNote(note)}
-                    className="absolute right-2 top-1/2 -translate-y-1/2 opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity text-sm px-1"
-                    style={{ color: '#f38ba8' }}
-                    title="Move to the Trash"
-                    aria-label={`Delete ${noteLabel(note.name)}`}
-                  >×</button>
+                  <div className="absolute right-0.5 top-1/2 -translate-y-1/2">
+                    <DeleteButton size={14} label={`Delete ${noteLabel(note.name)}`} onClick={() => void deleteNote(note)} />
+                  </div>
                 </div>
               ))
             )}

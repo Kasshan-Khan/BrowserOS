@@ -1,8 +1,8 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { format } from 'date-fns';
 import type { AppWindowProps } from '@/registry/app-registry';
+import { FileList } from '@/components/files/FileList';
 import { useSocket } from '@/hooks/useSocket';
 import { useWindowStore } from '@/store/window.store';
 import { createDocument, documentTitle, findHomeFolder, onFsChanged } from '@/lib/client/fs';
@@ -83,17 +83,7 @@ function StartScreen({ onOpen }: { onOpen: (id: string, name: string) => void })
             Documents you write, and those friends share with you, appear here. Share one from its toolbar to write it together.
           </p>
         )}
-        <ul className="space-y-0.5">
-          {recent?.map((node) => (
-            <li key={node.id}>
-              <button onClick={() => onOpen(node.id, node.name)} className="w-full flex items-center gap-3 px-3 py-2 rounded-lg text-left hover:bg-white/5">
-                <span className="text-xl">📃</span>
-                <span className="flex-1 min-w-0 truncate text-sm">{documentTitle(node.name)}</span>
-                <span className="text-xs flex-shrink-0" style={{ color: '#7f849c' }}>{format(new Date(node.updatedAt), 'd MMM yyyy, HH:mm')}</span>
-              </button>
-            </li>
-          ))}
-        </ul>
+        {recent && <FileList files={recent} icon="📃" title={documentTitle} onOpen={onOpen} />}
       </div>
     </div>
   );

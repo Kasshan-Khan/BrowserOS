@@ -26,7 +26,7 @@ const SETTINGS: Array<{ section: string; icon: string; label: string; words: str
   { section: 'desktop', icon: '📌', label: 'Taskbar apps', words: 'pin unpin desktop' },
   { section: 'keyboard', icon: '⌨️', label: 'Keyboard shortcuts', words: 'keys hotkeys' },
   { section: 'storage', icon: '💾', label: 'Storage', words: 'space quota largest files usage' },
-  { section: 'account', icon: '👤', label: 'Your account', words: 'name profile email' },
+  { section: 'account', icon: '👤', label: 'Your account', words: 'name profile email delete account remove close' },
   { section: 'security', icon: '🔒', label: 'Password and devices', words: 'security sessions sign out' },
 ];
 

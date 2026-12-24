@@ -1,8 +1,8 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { format } from 'date-fns';
 import type { AppWindowProps } from '@/registry/app-registry';
+import { FileList } from '@/components/files/FileList';
 import { useWindowStore } from '@/store/window.store';
 import { createSpreadsheet, findHomeFolder, onFsChanged, spreadsheetTitle } from '@/lib/client/fs';
 import { isSpreadsheet, SHEET_EXTENSION } from '@/lib/files';
@@ -84,17 +84,7 @@ function StartScreen({ onOpen }: { onOpen: (id: string, name: string) => void })
             Your spreadsheets, and those friends share with you, appear here. They are .csv files, so you can also upload one from Excel or Google Sheets.
           </p>
         )}
-        <ul className="space-y-0.5">
-          {recent?.map((node) => (
-            <li key={node.id}>
-              <button onClick={() => onOpen(node.id, node.name)} className="w-full flex items-center gap-3 px-3 py-2 rounded-lg text-left hover:bg-white/5">
-                <span className="text-xl">📊</span>
-                <span className="flex-1 min-w-0 truncate text-sm">{spreadsheetTitle(node.name)}</span>
-                <span className="text-xs flex-shrink-0" style={{ color: '#a6adc8' }}>{format(new Date(node.updatedAt), 'd MMM yyyy, HH:mm')}</span>
-              </button>
-            </li>
-          ))}
-        </ul>
+        {recent && <FileList files={recent} icon="📊" title={spreadsheetTitle} onOpen={onOpen} />}
       </div>
     </div>
   );

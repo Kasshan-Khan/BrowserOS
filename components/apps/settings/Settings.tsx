@@ -8,6 +8,7 @@ import { useAuthStore } from '@/store/auth.store';
 import { WALLPAPERS } from '@/components/desktop/Wallpaper';
 import { appRegistry } from '@/registry/app-registry';
 import { useIsMobile } from '@/hooks/useIsMobile';
+import { DeleteAccount } from './DeleteAccount';
 import { DisplayName } from './DisplayName';
 import { KeyboardSettings } from './KeyboardSettings';
 import { PictureWallpaper } from './PictureWallpaper';
@@ -40,7 +41,7 @@ export default function Settings({ instanceId, appState, onStateChange }: AppWin
   ];
 
   return (
-    <div className={`flex h-full ${isMobile ? 'flex-col' : ''}`} style={{ background: '#1e1e2e', color: '#cdd6f4' }}>
+    <div className={`relative flex h-full ${isMobile ? 'flex-col' : ''}`} style={{ background: '#1e1e2e', color: '#cdd6f4' }}>
       {/* Sidebar; on phones a row of tabs, so the page gets the full width */}
       <div
         className={isMobile ? 'flex overflow-x-auto flex-shrink-0 py-2' : 'w-48 flex flex-col flex-shrink-0 py-2'}
@@ -159,6 +160,7 @@ export default function Settings({ instanceId, appState, onStateChange }: AppWin
                   Role: <span style={{ color: '#89b4fa' }}>{user.role}</span>
                 </div>
                 <DisplayName />
+                <DeleteAccount />
               </div>
             )}
           </div>

@@ -63,13 +63,18 @@ export async function keepGuest(userId: string, input: SignupInput): Promise<boo
   return true;
 }
 
+/** Deletes the stored objects of a user's uploads; their rows go afterwards. */
+export async function deleteUploads(userId: string): Promise<void> {
+  const stored = await prisma.fsNode.findMany({ where: { ownerId: userId, storageKey: { not: null } }, select: { storageKey: true } });
+  if (stored.length > 0) await deleteObjects(stored.map((n) => n.storageKey!));
+}
+
 /** Deletes a guest with everything they made. Does nothing for normal accounts. */
 export async function deleteGuest(userId: string): Promise<void> {
   const guest = await prisma.user.findFirst({ where: { id: userId, guestUntil: { not: null } }, select: { id: true } });
   if (!guest) return;
   await destroyAllSessions(userId);
-  const stored = await prisma.fsNode.findMany({ where: { ownerId: userId, storageKey: { not: null } }, select: { storageKey: true } });
-  if (stored.length > 0) await deleteObjects(stored.map((n) => n.storageKey!));
+  await deleteUploads(userId);
   await prisma.fsNode.deleteMany({ where: { ownerId: userId } }); // versions and comments go with them
   await prisma.user.deleteMany({ where: { id: userId, guestUntil: { not: null } } });
 }

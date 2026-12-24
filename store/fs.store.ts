@@ -10,6 +10,7 @@ export interface FsNodeClient {
   name: string;
   type: 'FILE' | 'DIRECTORY';
   parentId: string | null;
+  ownerId?: string;
   path: string;
   mimeType: string | null;
   storageKey?: string | null; // set for uploaded (non-text) files

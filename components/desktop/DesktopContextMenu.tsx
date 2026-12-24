@@ -1,9 +1,12 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
+import { useEffect, useLayoutEffect, useRef } from 'react';
 import { useDesktopStore } from '@/store/desktop.store';
 import { appRegistry } from '@/registry/app-registry';
+import { downloadNodes } from '@/lib/client/clipboard';
+import { deleteNodes } from '@/lib/client/fs';
 import { openApp } from '@/lib/client/open-app';
+import { TASKBAR_HEIGHT } from '@/store/window.store';
 
 export function DesktopContextMenu() {
   const contextMenu = useDesktopStore((s) => s.contextMenu);
@@ -19,9 +22,25 @@ export function DesktopContextMenu() {
       }
     }
 
+    function handleKey(e: KeyboardEvent) {
+      if (e.key === 'Escape') hideContextMenu();
+    }
+
     document.addEventListener('mousedown', handleClick);
-    return () => document.removeEventListener('mousedown', handleClick);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('mousedown', handleClick);
+      document.removeEventListener('keydown', handleKey);
+    };
   }, [contextMenu.visible, hideContextMenu]);
+
+  // All of the menu is on the screen, above the taskbar
+  useLayoutEffect(() => {
+    const menu = ref.current;
+    if (!menu) return;
+    menu.style.left = `${Math.max(8, Math.min(contextMenu.x, window.innerWidth - menu.offsetWidth - 8))}px`;
+    menu.style.top = `${Math.max(8, Math.min(contextMenu.y, window.innerHeight - TASKBAR_HEIGHT - menu.offsetHeight - 8))}px`;
+  }, [contextMenu]);
 
   if (!contextMenu.visible) return null;
 
@@ -30,20 +49,17 @@ export function DesktopContextMenu() {
     hideContextMenu();
   }
 
-  // Adjust position to stay in viewport
-  const menuWidth = 220;
-  const menuHeight = 280;
-  const x = Math.min(contextMenu.x, window.innerWidth - menuWidth - 8);
-  const y = Math.min(contextMenu.y, window.innerHeight - menuHeight - 56);
+  const { file, open: openFile } = contextMenu;
+  const act = (action: () => void) => () => { hideContextMenu(); action(); };
 
   return (
     <div
       ref={ref}
       className="fixed z-[9998] py-1 rounded-xl text-sm overflow-hidden"
       style={{
-        left: x,
-        top: y,
-        width: menuWidth,
+        width: 220,
+        maxHeight: 'calc(100dvh - 64px)',
+        overflowY: 'auto',
         background: 'rgba(17,17,27,0.92)',
         backdropFilter: 'blur(20px)',
         border: '1px solid rgba(255,255,255,0.1)',
@@ -67,6 +83,15 @@ export function DesktopContextMenu() {
           <MenuItem icon="⚙️" label="Settings" onClick={() => open('settings')} />
           <MenuDivider />
           <MenuItem icon="🔄" label="Reset Layout" onClick={() => { useDesktopStore.getState().setIcons([]); hideContextMenu(); }} />
+        </>
+      )}
+
+      {contextMenu.target === 'file' && file && openFile && (
+        <>
+          <MenuItem icon={file.type === 'DIRECTORY' ? '📂' : '📄'} label="Open" onClick={act(openFile)} />
+          <MenuItem icon="⬇️" label="Download" onClick={act(() => void downloadNodes([file]))} />
+          <MenuDivider />
+          <MenuItem icon="🗑️" label="Delete" danger onClick={act(() => void deleteNodes([file]))} />
         </>
       )}
 

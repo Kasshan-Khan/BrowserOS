@@ -13,6 +13,7 @@ export interface NodeRef {
   name: string;
   type: 'FILE' | 'DIRECTORY';
   parentId: string | null;
+  ownerId?: string;
   mimeType?: string | null;
   storageKey?: string | null;
 }

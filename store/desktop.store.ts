@@ -1,5 +1,6 @@
 import { create } from 'zustand';
-import { devtools, persist } from 'zustand/middleware';
+import { devtools } from 'zustand/middleware';
+import type { NodeRef } from '@/lib/client/fs';
 
 export interface DesktopIcon {
   appId: string;
@@ -11,8 +12,11 @@ export interface ContextMenuState {
   visible: boolean;
   x: number;
   y: number;
-  target: 'desktop' | 'icon' | 'taskbar' | null;
+  target: 'desktop' | 'icon' | 'file' | 'taskbar' | null;
   targetId?: string;
+  /** The file on the desktop the menu is for, and what opening it does */
+  file?: NodeRef;
+  open?: () => void;
 }
 
 interface DesktopState {

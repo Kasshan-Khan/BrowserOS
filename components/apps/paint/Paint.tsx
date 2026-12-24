@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import type { AppWindowProps } from '@/registry/app-registry';
+import { FileList } from '@/components/files/FileList';
 import { createDrawing, drawingTitle, ensureHomeFolder, onFsChanged } from '@/lib/client/fs';
 import { DRAWING_EXTENSION, isDrawing } from '@/lib/files';
 import type { FsNodeClient } from '@/store/fs.store';
@@ -64,17 +65,7 @@ function StartScreen({ onOpen }: { onOpen: (id: string, name: string) => void })
         </div>
         {error && <p role="alert" className="mb-3 text-sm" style={{ color: '#f38ba8' }}>{error}</p>}
         {recent?.length === 0 && <p className="text-sm" style={{ color: '#a6adc8' }}>Your drawings, and those friends share with you, appear here.</p>}
-        <ul className="space-y-0.5">
-          {recent?.map((node) => (
-            <li key={node.id}>
-              <button onClick={() => onOpen(node.id, node.name)} className="w-full flex items-center gap-3 px-3 py-2 rounded-lg text-left hover:bg-white/5">
-                <span className="text-xl">🎨</span>
-                <span className="flex-1 min-w-0 truncate text-sm">{drawingTitle(node.name)}</span>
-                <span className="text-xs flex-shrink-0" style={{ color: '#a6adc8' }}>{new Date(node.updatedAt).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' })}</span>
-              </button>
-            </li>
-          ))}
-        </ul>
+        {recent && <FileList files={recent} icon="🎨" title={drawingTitle} onOpen={onOpen} />}
       </div>
     </div>
   );

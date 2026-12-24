@@ -44,6 +44,9 @@ export const passwordResetSchema = z.object({
     .max(128, 'Password too long'),
 });
 
+/** Guests have no password. */
+export const deleteAccountSchema = z.object({ password: z.string().max(128, 'Password too long').default('') });
+
 export const changePasswordSchema = z.object({
   currentPassword: z.string().min(1, 'Enter your current password').max(128, 'Password too long'),
   newPassword: z

@@ -1,11 +1,12 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useDesktopStore } from '@/store/desktop.store';
 import { useWindowStore } from '@/store/window.store';
 import type { DesktopFolderData } from '@/types/desktop';
 import {
   type NodeRef, type Crumb,
-  ensureHomeFolder, listFolder, onFsChanged,
+  deleteNodes, ensureHomeFolder, listFolder, onFsChanged,
   startNodeDrag, isNodeDrag, isUploadDrag, handleDrop, openNode, nodeIcon,
 } from '@/lib/client/fs';
 
@@ -55,6 +56,13 @@ export function DesktopFiles({ folder, files, layout = 'columns' }: ReturnType<t
     { id: node.id, name: node.name },
   ];
 
+  const showMenu = (e: React.MouseEvent, node: NodeRef) => {
+    e.preventDefault();
+    e.stopPropagation(); // not the menu of the desktop
+    setSelected(node.id);
+    useDesktopStore.getState().showContextMenu({ x: e.clientX, y: e.clientY, target: 'file', file: node, open: () => openNode(openWindow, node, crumbs(node)) });
+  };
+
   const sorted = [...files].sort((a, b) =>
     a.type !== b.type ? (a.type === 'DIRECTORY' ? -1 : 1) : a.name.localeCompare(b.name));
 
@@ -66,6 +74,7 @@ export function DesktopFiles({ folder, files, layout = 'columns' }: ReturnType<t
           <button
             key={node.id}
             onClick={() => openNode(openWindow, node, crumbs(node))}
+            onContextMenu={(e) => showMenu(e, node)} // pressing long, on a phone
             className="flex flex-col items-center gap-1.5 active:scale-95 transition-transform"
           >
             <span className="w-14 h-14 flex items-center justify-center text-4xl">{nodeIcon(node)}</span>
@@ -111,7 +120,11 @@ export function DesktopFiles({ folder, files, layout = 'columns' }: ReturnType<t
           }}
           onClick={(e) => { e.stopPropagation(); setSelected(node.id); }}
           onDoubleClick={() => openNode(openWindow, node, crumbs(node))}
-          onKeyDown={(e) => { if (e.key === 'Enter') openNode(openWindow, node, crumbs(node)); }}
+          onContextMenu={(e) => showMenu(e, node)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter') openNode(openWindow, node, crumbs(node));
+            else if (e.key === 'Delete') void deleteNodes([node]);
+          }}
           onMouseDown={(e) => e.stopPropagation()}
           className="pointer-events-auto flex flex-col items-center gap-1 p-1 rounded-lg cursor-default select-none outline-none"
           style={{

@@ -45,6 +45,17 @@ html, body {
   user-select: none;
 }
 
+.desktop-icon-columns {
+  height: 100%;
+  padding: 20px 20px 32px;
+  display: grid;
+  grid-auto-flow: column;
+  grid-template-rows: repeat(auto-fill, 90px);
+  grid-auto-columns: 90px;
+  pointer-events: none;
+}
+.desktop-icon-columns > * { pointer-events: auto; height: fit-content; }
+
 /* ─── Window ──────────────────────────────────────────────────────────────── */
 .window-container {
   position: absolute;
@@ -53,9 +64,7 @@ html, body {
   border-radius: var(--window-border-radius);
   box-shadow: var(--window-shadow);
   border: 1px solid var(--os-border);
-  background: var(--os-surface);
-  backdrop-filter: blur(20px);
-  -webkit-backdrop-filter: blur(20px);
+  background: var(--os-surface-solid); /* no blur: it made dragging slow, and apps cover it anyway */
   overflow: hidden;
   transition: box-shadow 0.15s ease;
 }
@@ -85,6 +94,16 @@ html, body {
 
 .window-titlebar:active {
   cursor: grabbing;
+}
+
+/* Where a window dragged to the edge of the screen will go */
+.snap-preview {
+  position: fixed;
+  z-index: 9990;
+  border-radius: 12px;
+  border: 2px solid rgba(137, 180, 250, 0.6);
+  background: rgba(137, 180, 250, 0.18);
+  pointer-events: none;
 }
 
 .window-traffic-lights {

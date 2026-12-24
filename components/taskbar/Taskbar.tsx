@@ -1,65 +1,38 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { memo, useCallback, useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { useDesktopStore } from '@/store/desktop.store';
-import { useWindowStore } from '@/store/window.store';
+import { topWindow, useWindowStore } from '@/store/window.store';
 import { appRegistry } from '@/registry/app-registry';
-import { v4 as uuidv4 } from 'uuid';
-import { useAuthStore } from '@/store/auth.store';
-import { useRouter } from 'next/navigation';
+import { openApp, preloadApp } from '@/lib/client/open-app';
 import { Clock } from './Clock';
 import { SystemTray } from './SystemTray';
+import { NotificationCentre } from './NotificationCentre';
+import { Launcher } from './Launcher';
 import { GuestBadge } from '@/components/guest/GuestBadge';
 import { useIsMobile } from '@/hooks/useIsMobile';
+import { useNotificationStore } from '@/store/notifications.store';
+
+function handleAppClick(appId: string) {
+  const { windows, focusWindow, minimizeWindow } = useWindowStore.getState();
+  const appWindows = windows.filter((w) => w.appId === appId);
+  const last = appWindows[appWindows.length - 1];
+  if (!last) openApp(appId);
+  // The only window, and in front already: out of the way
+  else if (appWindows.length === 1 && !last.isMinimized && topWindow(windows) === last) minimizeWindow(last.instanceId);
+  else focusWindow(last.instanceId);
+}
 
 export function Taskbar() {
-  const { taskbarApps } = useDesktopStore();
-  const windows = useWindowStore((s) => s.windows);
-  const { openWindow, focusWindow, minimizeWindow, restoreWindow } = useWindowStore();
-  const router = useRouter();
+  const taskbarApps = useDesktopStore((s) => s.taskbarApps);
+  // Only what is shown here, so that moving a window does not render the taskbar
+  const running = useWindowStore(useShallow((s) => [...new Set(s.windows.map((w) => w.appId))]));
+  const visible = useWindowStore(useShallow((s) => [...new Set(s.windows.filter((w) => !w.isMinimized).map((w) => w.appId))]));
   const isMobile = useIsMobile();
-
-  const topWindowId = windows
-    .filter((w) => !w.isMinimized)
-    .reduce<{ id: string | null; z: number }>((top, w) => (w.zIndex > top.z ? { id: w.instanceId, z: w.zIndex } : top), { id: null, z: -1 }).id;
-
-  function handleAppClick(appId: string) {
-    const app = appRegistry.get(appId);
-    if (!app) return;
-
-    // Check for existing windows of this app
-    const appWindows = windows.filter((w) => w.appId === appId);
-
-    if (appWindows.length === 0) {
-      // Open new window
-      openWindow({
-        instanceId: uuidv4(),
-        appId,
-        title: app.name,
-        x: 120 + Math.random() * 80,
-        y: 80 + Math.random() * 60,
-        width: app.defaultSize.width,
-        height: app.defaultSize.height,
-        isMinimized: false,
-        isMaximized: false,
-        appState: {},
-      });
-    } else if (appWindows.length === 1) {
-      const win = appWindows[0];
-      if (win.isMinimized) {
-        restoreWindow(win.instanceId);
-      } else if (win.instanceId !== topWindowId) {
-        focusWindow(win.instanceId); // covered by another window: bring it forward
-      } else {
-        minimizeWindow(win.instanceId);
-      }
-    } else {
-      // Multiple windows — focus the last one
-      const last = appWindows[appWindows.length - 1];
-      if (last.isMinimized) restoreWindow(last.instanceId);
-      else focusWindow(last.instanceId);
-    }
-  }
+  const unread = useNotificationStore((s) => Object.values(s.unread).reduce((sum, n) => sum + n, 0));
+  const [launcher, setLauncher] = useState(false);
+  const closeLauncher = useCallback(() => setLauncher(false), []);
 
   return (
     <div className="taskbar" role="toolbar" aria-label="Taskbar">
@@ -67,88 +40,46 @@ export function Taskbar() {
         <TaskbarButton
           icon="🏠"
           label="Home screen"
-          isActive={!topWindowId}
-          onClick={() => windows.forEach((w) => { if (!w.isMinimized) minimizeWindow(w.instanceId); })}
+          isActive={visible.length === 0}
+          onClick={() => useWindowStore.getState().minimizeAll()}
         />
       )}
       {/* App launcher button */}
       <TaskbarButton
         icon="🚀"
         label="Launcher"
-        isActive={false}
-        onClick={() => {
-          const settingsApp = appRegistry.get('settings');
-          if (settingsApp) {
-            openWindow({
-              instanceId: uuidv4(),
-              appId: 'settings',
-              title: 'Settings',
-              x: 120,
-              y: 80,
-              width: settingsApp.defaultSize.width,
-              height: settingsApp.defaultSize.height,
-              isMinimized: false,
-              isMaximized: false,
-              appState: {},
-            });
-          }
-        }}
+        isActive={launcher}
+        onClick={() => setLauncher((open) => !open)}
       />
+      {launcher && <Launcher onClose={closeLauncher} />}
 
       <div style={{ width: 1, height: 24, background: 'rgba(255,255,255,0.1)', margin: '0 4px' }} />
 
       {/* On phones the apps scroll sideways, so that the tray always stays in reach */}
       <div className={isMobile ? 'flex-1 min-w-0 flex items-center gap-1 overflow-x-auto taskbar-apps' : 'contents'}>
-      {/* Pinned apps */}
-      {taskbarApps.map((appId) => {
+      {/* Pinned apps, then the others that are running */}
+      {[...taskbarApps, ...running.filter((id) => !taskbarApps.includes(id))].map((appId) => {
         const app = appRegistry.get(appId);
-        if (!app) return null;
-
-        const appWindows = windows.filter((w) => w.appId === appId);
-        const isActive = appWindows.some((w) => !w.isMinimized);
-        const hasWindows = appWindows.length > 0;
-
-        return (
+        return app && (
           <TaskbarButton
             key={appId}
             icon={app.icon}
             label={app.name}
-            isActive={isActive}
-            hasWindows={hasWindows}
-            onClick={() => handleAppClick(appId)}
+            isActive={visible.includes(appId)}
+            hasWindows={running.includes(appId)}
+            appId={appId}
+            badge={appId === 'messenger' ? unread : 0}
+            onClick={handleAppClick}
           />
         );
       })}
-
-      {/* Running apps not in taskbar */}
-      {windows
-        .filter((w) => !taskbarApps.includes(w.appId))
-        .reduce((unique: string[], w) => {
-          if (!unique.includes(w.appId)) unique.push(w.appId);
-          return unique;
-        }, [])
-        .map((appId) => {
-          const app = appRegistry.get(appId);
-          if (!app) return null;
-          const appWindows = windows.filter((w) => w.appId === appId);
-          const isActive = appWindows.some((w) => !w.isMinimized);
-
-          return (
-            <TaskbarButton
-              key={`running-${appId}`}
-              icon={app.icon}
-              label={app.name}
-              isActive={isActive}
-              hasWindows={true}
-              onClick={() => handleAppClick(appId)}
-            />
-          );
-        })}
 
       </div>
       {!isMobile && <div className="flex-1" />}
 
       <GuestBadge />
+
+      <NotificationCentre />
 
       {/* System tray */}
       <SystemTray />
@@ -164,14 +95,19 @@ interface TaskbarButtonProps {
   label: string;
   isActive: boolean;
   hasWindows?: boolean;
-  onClick: () => void;
+  /** How many new things are in the app */
+  badge?: number;
+  /** Passed to onClick */
+  appId?: string;
+  onClick: (appId: string) => void;
 }
 
-function TaskbarButton({ icon, label, isActive, hasWindows, onClick }: TaskbarButtonProps) {
+const TaskbarButton = memo(function TaskbarButton({ icon, label, isActive, hasWindows, badge = 0, appId = '', onClick }: TaskbarButtonProps) {
   return (
     <div className="relative group" title={label}>
       <button
-        onClick={onClick}
+        onClick={() => onClick(appId)}
+        onPointerEnter={() => { if (appId) preloadApp(appId); }}
         className="relative w-10 h-10 rounded-lg flex items-center justify-center text-xl transition-all hover:bg-white/10 active:bg-white/20"
         style={{
           background: isActive ? 'rgba(137,180,250,0.15)' : 'transparent',
@@ -179,6 +115,14 @@ function TaskbarButton({ icon, label, isActive, hasWindows, onClick }: TaskbarBu
         aria-label={label}
       >
         {icon}
+        {badge > 0 && (
+          <span
+            className="absolute top-0 right-0 min-w-4 h-4 px-1 rounded-full text-[10px] font-bold flex items-center justify-center"
+            style={{ background: '#89b4fa', color: '#11111b' }}
+          >
+            {badge > 99 ? '99+' : badge}
+          </span>
+        )}
         {/* Active indicator dot */}
         {hasWindows && (
           <span
@@ -197,4 +141,4 @@ function TaskbarButton({ icon, label, isActive, hasWindows, onClick }: TaskbarBu
       </div>
     </div>
   );
-}
+});

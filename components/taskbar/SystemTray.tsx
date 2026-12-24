@@ -1,30 +1,25 @@
 'use client';
 
 import { useState } from 'react';
+import { useClickOutside } from '@/hooks/useClickOutside';
 import { useAuthStore } from '@/store/auth.store';
-import { useRouter } from 'next/navigation';
 
 export function SystemTray() {
   const user = useAuthStore((s) => s.user);
   const logout = useAuthStore((s) => s.logout);
-  const router = useRouter();
   const [showMenu, setShowMenu] = useState(false);
+  const area = useClickOutside<HTMLDivElement>(showMenu, () => setShowMenu(false));
 
   async function handleLogout() {
     if (user?.guestUntil && !window.confirm('Signing out deletes this guest desktop and its files. Sign out anyway?')) return;
-    try {
-      await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' });
-      logout();
-      router.push('/login');
-    } catch {
-      // Still logout locally
-      logout();
-      router.push('/login');
-    }
+    await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' }).catch(() => {});
+    logout();
+    // A full page load: nothing of this user stays in memory for the next one
+    window.location.assign('/login');
   }
 
   return (
-    <div className="relative">
+    <div ref={area} className="relative">
       <button
         onClick={() => setShowMenu(!showMenu)}
         className="flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-white/10 transition-colors"
@@ -68,12 +63,6 @@ export function SystemTray() {
         </div>
       )}
 
-      {showMenu && (
-        <div
-          className="fixed inset-0 z-[-1]"
-          onClick={() => setShowMenu(false)}
-        />
-      )}
     </div>
   );
 }

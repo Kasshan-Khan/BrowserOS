@@ -19,6 +19,8 @@ export interface AppDefinition {
   allowMultiple?: boolean;
   /** Lazy-loaded component */
   component: LazyExoticComponent<ComponentType<AppWindowProps>>;
+  /** Fetches the app's code without opening it */
+  preload?: () => Promise<unknown>;
   /** Categories for search indexing */
   categories?: string[];
   /** Keyboard shortcut to open */

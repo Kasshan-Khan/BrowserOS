@@ -6,7 +6,8 @@ import { useEffect, useId, useRef, type ReactNode } from 'react';
 export function WindowDialog({ title, onClose, children, wide }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
   const titleId = useId();
   const ref = useRef<HTMLDivElement>(null);
-  useEffect(() => ref.current?.focus(), []);
+  // Unless a field in it has the focus already (autoFocus)
+  useEffect(() => { if (!ref.current?.contains(document.activeElement)) ref.current?.focus(); }, []);
 
   return (
     <div

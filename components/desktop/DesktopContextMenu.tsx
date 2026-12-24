@@ -2,13 +2,12 @@
 
 import { useEffect, useRef } from 'react';
 import { useDesktopStore } from '@/store/desktop.store';
-import { useWindowStore } from '@/store/window.store';
 import { appRegistry } from '@/registry/app-registry';
-import { v4 as uuidv4 } from 'uuid';
+import { openApp } from '@/lib/client/open-app';
 
 export function DesktopContextMenu() {
-  const { contextMenu, hideContextMenu, setWallpaper } = useDesktopStore();
-  const openWindow = useWindowStore((s) => s.openWindow);
+  const contextMenu = useDesktopStore((s) => s.contextMenu);
+  const { hideContextMenu, setWallpaper } = useDesktopStore.getState();
   const ref = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -26,21 +25,8 @@ export function DesktopContextMenu() {
 
   if (!contextMenu.visible) return null;
 
-  function openApp(appId: string) {
-    const app = appRegistry.get(appId);
-    if (!app) return;
-    openWindow({
-      instanceId: uuidv4(),
-      appId,
-      title: app.name,
-      x: 120,
-      y: 80,
-      width: app.defaultSize.width,
-      height: app.defaultSize.height,
-      isMinimized: false,
-      isMaximized: false,
-      appState: {},
-    });
+  function open(appId: string) {
+    openApp(appId);
     hideContextMenu();
   }
 
@@ -68,9 +54,9 @@ export function DesktopContextMenu() {
       {contextMenu.target === 'desktop' && (
         <>
           <MenuSection label="Open" />
-          <MenuItem icon="📁" label="File Explorer" onClick={() => openApp('file-explorer')} />
-          <MenuItem icon="🖥️" label="Terminal" onClick={() => openApp('terminal')} />
-          <MenuItem icon="📝" label="Text Editor" onClick={() => openApp('text-editor')} />
+          <MenuItem icon="📁" label="File Explorer" onClick={() => open('file-explorer')} />
+          <MenuItem icon="🖥️" label="Terminal" onClick={() => open('terminal')} />
+          <MenuItem icon="📝" label="Text Editor" onClick={() => open('text-editor')} />
           <MenuDivider />
           <MenuSection label="Wallpaper" />
           <MenuItem icon="🌙" label="Midnight" onClick={() => { setWallpaper('default-gradient'); hideContextMenu(); }} />
@@ -78,7 +64,7 @@ export function DesktopContextMenu() {
           <MenuItem icon="🌅" label="Sunset" onClick={() => { setWallpaper('sunset'); hideContextMenu(); }} />
           <MenuItem icon="🌊" label="Ocean" onClick={() => { setWallpaper('ocean'); hideContextMenu(); }} />
           <MenuDivider />
-          <MenuItem icon="⚙️" label="Settings" onClick={() => openApp('settings')} />
+          <MenuItem icon="⚙️" label="Settings" onClick={() => open('settings')} />
           <MenuDivider />
           <MenuItem icon="🔄" label="Reset Layout" onClick={() => { useDesktopStore.getState().setIcons([]); hideContextMenu(); }} />
         </>
@@ -90,7 +76,7 @@ export function DesktopContextMenu() {
             const app = appRegistry.get(contextMenu.targetId);
             return app ? (
               <>
-                <MenuItem icon={app.icon} label={`Open ${app.name}`} onClick={() => openApp(app.id)} />
+                <MenuItem icon={app.icon} label={`Open ${app.name}`} onClick={() => open(app.id)} />
                 <MenuDivider />
                 <MenuItem icon="ℹ️" label="App info" onClick={hideContextMenu} />
               </>

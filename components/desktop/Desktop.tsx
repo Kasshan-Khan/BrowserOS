@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useCallback } from 'react';
+import { useEffect, useState } from 'react';
 import { useDesktopStore } from '@/store/desktop.store';
 import { useWindowStore } from '@/store/window.store';
 import { DesktopIcons } from './DesktopIcons';
@@ -8,29 +8,48 @@ import { DesktopContextMenu } from './DesktopContextMenu';
 import { Taskbar } from '../taskbar/Taskbar';
 import { ConnectionStatus } from './ConnectionStatus';
 import { WindowManager } from '../window/WindowManager';
-import { GlobalSearch } from '../search/GlobalSearch';
-import { useDesktopSync } from '@/hooks/useDesktopSync';
-import { useWindowPersistence } from '@/hooks/useWindowPersistence';
-import { useDesktopLayoutPersistence } from '@/hooks/useDesktopLayoutPersistence';
+import { WindowSwitcher } from '../window/WindowSwitcher';
+import { GlobalSearch, loadSearch } from '../search/GlobalSearch';
+import { applyLayout, applyWindows, startDesktopSync } from '@/lib/client/desktop-sync';
+import { openApp, preloadApp } from '@/lib/client/open-app';
 import { useSocket } from '@/hooks/useSocket';
-import { usePresence } from '@/hooks/usePresence';
+import { usePresence, usePresenceStore } from '@/hooks/usePresence';
 import { WebRTCProvider } from '@/hooks/useWebRTC';
-import { appRegistry } from '@/registry/app-registry';
-import { v4 as uuidv4 } from 'uuid';
 import { ToastContainer } from '@/components/ui/Toast';
+import { pictureUrl } from '@/lib/client/wallpaper';
+import { useNotificationStore } from '@/store/notifications.store';
+import type { DesktopBoot } from '@/types/desktop';
 
-export function Desktop() {
-  const { wallpaper, showContextMenu, hideContextMenu } = useDesktopStore();
-  const { setWindows, openWindow } = useWindowStore();
+// Ctrl/Cmd + key
+const SHORTCUTS: Record<string, string> = { e: 'file-explorer', t: 'terminal', ',': 'settings' };
 
-  // Sync desktop layout from server on mount
-  useDesktopSync();
+export function Desktop({ boot }: { boot: DesktopBoot | null }) {
+  const wallpaper = useDesktopStore((s) => s.wallpaper);
+  const picture = pictureUrl(wallpaper);
 
-  // Auto-persist window state changes (debounced)
-  useWindowPersistence();
+  // What the page was sent with, before the first render in the browser
+  useState(() => {
+    if (typeof window === 'undefined' || !boot) return;
+    applyLayout(boot.layout);
+    applyWindows(boot.windows);
+    usePresenceStore.getState().setInitialOnline(boot.onlineFriends);
+    useNotificationStore.getState().catchUp(boot.waiting);
+  });
 
-  // Auto-persist desktop layout changes (debounced)
-  useDesktopLayoutPersistence();
+  // Saves layout and windows when they change
+  useEffect(startDesktopSync, []);
+
+  // Reminders are not needed for the desktop to show up: they come once it is quiet
+  const calendarId = boot?.calendarId ?? null;
+  useEffect(() => {
+    let stop: (() => void) | undefined;
+    let closed = false;
+    const timer = setTimeout(() => {
+      void loadSearch().catch(() => {});
+      import('@/lib/client/calendar').then((m) => { if (!closed) stop = m.startReminders(calendarId); }).catch(() => {});
+    }, 3000);
+    return () => { closed = true; clearTimeout(timer); stop?.(); };
+  }, [calendarId]);
 
   // Realtime multi-device sync via Socket.IO
   useSocket();
@@ -38,104 +57,64 @@ export function Desktop() {
   // Realtime presence tracking (online/offline status)
   usePresence();
 
-  // Load persisted window states on mount
+  // The apps in the taskbar are likely to be opened: fetch them once it is quiet
   useEffect(() => {
-    async function loadWindowStates() {
-      try {
-        const res = await fetch('/api/desktop/windows', { credentials: 'include' });
-        if (res.ok) {
-          const { data } = await res.json();
-          if (data.windows?.length) {
-            setWindows(
-              data.windows.map((w: Record<string, unknown>) => ({
-                instanceId: w.instanceId,
-                appId: w.appId,
-                title: w.title,
-                x: w.x,
-                y: w.y,
-                width: w.width,
-                height: w.height,
-                isMinimized: w.isMinimized,
-                isMaximized: w.isMaximized,
-                zIndex: w.zIndex,
-                appState: w.appState ?? {},
-              }))
-            );
-          }
-        }
-      } catch {
-        // Non-critical
-      }
-    }
-    loadWindowStates();
-  }, [setWindows]);
+    const timer = setTimeout(() => useDesktopStore.getState().taskbarApps.forEach(preloadApp), 3000);
+    return () => clearTimeout(timer);
+  }, []);
 
-  // Global keyboard shortcuts (Ctrl/Meta + key)
+  // Global keyboard shortcuts
   useEffect(() => {
-    const shortcuts: Record<string, string> = {
-      e: 'file-explorer',
-      t: 'terminal',
-      ',': 'settings',
-    };
-
     function handleKeyDown(e: KeyboardEvent) {
-      if (!e.metaKey && !e.ctrlKey) return;
-      // Ignore Ctrl+Space — that's for global search (handled in GlobalSearch)
-      if (e.key === ' ') return;
-
-      const appId = shortcuts[e.key.toLowerCase()];
-      if (!appId) return;
-
+      const mod = e.metaKey || e.ctrlKey;
+      if (!mod) return;
+      const { windows, minimizeAll, minimizeWindow, snapWindow, unsnapWindow } = useWindowStore.getState();
+      if (e.altKey) {
+        // Ctrl+Alt: move the window in front, or show the desktop
+        const top = windows.filter((w) => !w.isMinimized).sort((a, b) => b.zIndex - a.zIndex)[0];
+        if (e.code === 'KeyD') minimizeAll();
+        else if (!top) return;
+        else if (e.key === 'ArrowLeft') snapWindow(top.instanceId, 'left');
+        else if (e.key === 'ArrowRight') snapWindow(top.instanceId, 'right');
+        else if (e.key === 'ArrowUp') snapWindow(top.instanceId, 'max');
+        else if (e.key === 'ArrowDown') {
+          if (top.isMaximized || top.unsnapped) unsnapWindow(top.instanceId);
+          else minimizeWindow(top.instanceId);
+        } else return;
+        e.preventDefault();
+        return;
+      }
+      const appId = SHORTCUTS[e.key.toLowerCase()];
+      if (!appId || e.shiftKey) return;
       e.preventDefault();
-      const app = appRegistry.get(appId);
-      if (!app) return;
-
-      openWindow({
-        instanceId: uuidv4(),
-        appId,
-        title: app.name,
-        x: 120 + Math.round(Math.random() * 100),
-        y: 80 + Math.round(Math.random() * 60),
-        width: app.defaultSize.width,
-        height: app.defaultSize.height,
-        isMinimized: false,
-        isMaximized: false,
-        appState: {},
-      });
+      openApp(appId);
     }
 
     document.addEventListener('keydown', handleKeyDown);
     return () => document.removeEventListener('keydown', handleKeyDown);
-  }, [openWindow]);
-
-  const handleContextMenu = useCallback(
-    (e: React.MouseEvent) => {
-      e.preventDefault();
-      showContextMenu({ x: e.clientX, y: e.clientY, target: 'desktop' });
-    },
-    [showContextMenu]
-  );
-
-  const handleClick = useCallback(() => {
-    hideContextMenu();
-  }, [hideContextMenu]);
-
-  const wallpaperClass = `wallpaper-${wallpaper}`;
+  }, []);
 
   return (
     <WebRTCProvider>
       <div
-        className={`desktop-root ${wallpaperClass}`}
-        onContextMenu={handleContextMenu}
-        onClick={handleClick}
+        className={`desktop-root wallpaper-${picture ? 'default-gradient' : wallpaper}`}
+        style={picture ? { backgroundImage: `url("${picture}")`, backgroundSize: 'cover', backgroundPosition: 'center' } : undefined}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          useDesktopStore.getState().showContextMenu({ x: e.clientX, y: e.clientY, target: 'desktop' });
+        }}
+        onClick={() => useDesktopStore.getState().hideContextMenu()}
         role="main"
         aria-label="Desktop"
       >
         {/* Desktop icons */}
-        <DesktopIcons />
+        <DesktopIcons initial={boot?.desktop ?? null} />
 
         {/* Open windows */}
         <WindowManager />
+
+        {/* Alt+` */}
+        <WindowSwitcher />
 
         {/* Right-click context menu */}
         <DesktopContextMenu />

@@ -1,57 +1,31 @@
 'use client';
 
 import { useCallback, useRef } from 'react';
+import type { DesktopFolderData } from '@/types/desktop';
 import { useDesktopStore, type DesktopIcon } from '@/store/desktop.store';
 import { useWindowStore } from '@/store/window.store';
 import { appRegistry } from '@/registry/app-registry';
-import { v4 as uuidv4 } from 'uuid';
+import { openApp, preloadApp } from '@/lib/client/open-app';
 import { DesktopFiles, useDesktopFolder, desktopDropProps } from './DesktopFiles';
 import { useIsMobile } from '@/hooks/useIsMobile';
 
-export function DesktopIcons() {
-  const { icons, moveIcon, showContextMenu, hideContextMenu } = useDesktopStore();
-  const openWindow = useWindowStore((s) => s.openWindow);
-  const desktopFolder = useDesktopFolder();
+export function DesktopIcons({ initial }: { initial: DesktopFolderData | null }) {
+  const icons = useDesktopStore((s) => s.icons);
+  const { moveIcon, showContextMenu, hideContextMenu } = useDesktopStore.getState();
+  const desktopFolder = useDesktopFolder(initial);
   const isMobile = useIsMobile();
 
-  // Default icon positions if none are saved
-  const allApps = appRegistry.getAll();
-  const displayIcons: DesktopIcon[] =
-    icons.length > 0
-      ? icons
-      : allApps.map((app, i) => {
-          const screenHeight = typeof window !== 'undefined' ? window.innerHeight : 800;
-          const maxRows = Math.max(1, Math.floor((screenHeight - 100) / 90));
-          const col = Math.floor(i / maxRows);
-          const row = i % maxRows;
-          return {
-            appId: app.id,
-            x: 20 + col * 90,
-            y: 20 + row * 90,
-          };
-        });
+  // Without saved positions the icons fill columns from the left (in CSS, so
+  // the server can already send them with the page)
+  const inColumns = icons.length === 0;
+  const displayIcons: DesktopIcon[] = inColumns ? appRegistry.getAll().map((app) => ({ appId: app.id, x: 0, y: 0 })) : icons;
 
   const handleDoubleClick = useCallback(
     (appId: string) => {
-      const app = appRegistry.get(appId);
-      if (!app) return;
-
-      openWindow({
-        instanceId: uuidv4(),
-        appId,
-        title: app.name,
-        x: 100 + Math.random() * 100,
-        y: 80 + Math.random() * 80,
-        width: app.defaultSize.width,
-        height: app.defaultSize.height,
-        isMinimized: false,
-        isMaximized: false,
-        appState: {},
-      });
-
+      openApp(appId);
       hideContextMenu();
     },
-    [openWindow, hideContextMenu]
+    [hideContextMenu]
   );
 
   // Phones: a tap brings back the app's window if it has one
@@ -108,7 +82,9 @@ export function DesktopIcons() {
   }
 
   return (
-    <div className="absolute inset-0" style={{ bottom: 48 }} {...desktopDropProps(desktopFolder.folder?.folder.id)}>
+    // Hidden on narrow screens until the phone layout takes over
+    <div className="absolute inset-0 hidden md:block" style={{ bottom: 48 }} {...desktopDropProps(desktopFolder.folder?.folder.id)}>
+      <div className={inColumns ? 'desktop-icon-columns' : 'contents'}>
       {displayIcons.map((icon) => {
         const app = appRegistry.get(icon.appId);
         if (!app) return null;
@@ -118,12 +94,14 @@ export function DesktopIcons() {
             key={icon.appId}
             icon={icon}
             app={app}
+            placed={!inColumns}
             onDoubleClick={() => handleDoubleClick(icon.appId)}
             onContextMenu={(e) => handleIconContextMenu(e, icon.appId)}
             onMove={(x, y) => moveIcon(icon.appId, x, y)}
           />
         );
       })}
+      </div>
       <DesktopFiles {...desktopFolder} />
     </div>
   );
@@ -132,12 +110,14 @@ export function DesktopIcons() {
 interface DesktopIconItemProps {
   icon: DesktopIcon;
   app: ReturnType<typeof appRegistry.get> & {};
+  /** At its own position, not in the columns */
+  placed: boolean;
   onDoubleClick: () => void;
   onContextMenu: (e: React.MouseEvent) => void;
   onMove: (x: number, y: number) => void;
 }
 
-function DesktopIconItem({ icon, app, onDoubleClick, onContextMenu, onMove }: DesktopIconItemProps) {
+function DesktopIconItem({ icon, app, placed, onDoubleClick, onContextMenu, onMove }: DesktopIconItemProps) {
   const dragOffset = useRef({ x: 0, y: 0 });
 
   function handleMouseDown(e: React.MouseEvent) {
@@ -172,8 +152,9 @@ function DesktopIconItem({ icon, app, onDoubleClick, onContextMenu, onMove }: De
 
   return (
     <div
-      className="absolute flex flex-col items-center gap-1 cursor-default select-none"
-      style={{ left: icon.x, top: icon.y, width: 72 }}
+      className={`${placed ? 'absolute ' : ''}flex flex-col items-center gap-1 cursor-default select-none`}
+      style={{ width: 72, ...(placed && { left: icon.x, top: icon.y }) }}
+      onPointerEnter={() => preloadApp(icon.appId)}
       onMouseDown={handleMouseDown}
       onDoubleClick={onDoubleClick}
       onContextMenu={onContextMenu}
@@ -183,7 +164,6 @@ function DesktopIconItem({ icon, app, onDoubleClick, onContextMenu, onMove }: De
         style={{
           background: 'rgba(255,255,255,0.08)',
           border: '1px solid rgba(255,255,255,0.12)',
-          backdropFilter: 'blur(10px)',
         }}
       >
         {app.icon}

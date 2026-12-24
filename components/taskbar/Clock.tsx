@@ -1,7 +1,7 @@
 'use client';
 
 import { useState, useEffect } from 'react';
-import { format } from 'date-fns';
+import { openApp, preloadApp } from '@/lib/client/open-app';
 
 export function Clock() {
   // Set in the browser: the server's time zone and minute can differ
@@ -14,16 +14,19 @@ export function Clock() {
   }, []);
 
   return (
-    <div
-      className="flex flex-col items-end justify-center px-3 py-1 rounded-lg cursor-default select-none"
+    <button
+      onClick={() => openApp('calendar')}
+      onPointerEnter={() => preloadApp('calendar')}
+      aria-label="Open the calendar"
+      className="flex flex-col items-end justify-center px-3 py-1 rounded-lg select-none hover:bg-white/10 transition-colors"
       style={{ color: '#cdd6f4', minWidth: 72 }}
     >
       <span className="text-sm font-medium tabular-nums">
-        {now && format(now, 'h:mm a')}
+        {now?.toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}
       </span>
       <span className="text-xs" style={{ color: '#6c7086' }}>
-        {now && format(now, 'MMM d')}
+        {now?.toLocaleDateString([], { month: 'short', day: 'numeric' })}
       </span>
-    </div>
+    </button>
   );
 }

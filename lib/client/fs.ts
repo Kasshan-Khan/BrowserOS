@@ -3,8 +3,9 @@
 
 import type { DragEvent } from 'react';
 import { showToast } from '@/components/ui/Toast';
-import { MAX_UPLOAD_BYTES, opensInCode, opensInViewer } from '@/lib/files';
+import { DRAWING_EXTENSION, isCalendar, isDrawing, isSpreadsheet, MAX_UPLOAD_BYTES, opensInCode, opensInViewer, SHEET_EXTENSION } from '@/lib/files';
 import { DOC_EXTENSION, DOC_MIME, isDocument } from '@/lib/docs/format';
+import { useCalendarStore } from '@/store/calendar.store';
 import type { WindowInstance } from '@/store/window.store';
 
 export interface NodeRef {
@@ -17,8 +18,11 @@ export interface NodeRef {
 }
 
 /** The icon for a file or folder. */
-export function nodeIcon(node: Pick<NodeRef, 'type' | 'mimeType' | 'storageKey'>): string {
+export function nodeIcon(node: Pick<NodeRef, 'name' | 'type' | 'mimeType' | 'storageKey'>): string {
   if (node.type === 'DIRECTORY') return '📁';
+  if (!node.storageKey && isSpreadsheet(node.name)) return '📊';
+  if (!node.storageKey && isCalendar(node.name)) return '📅';
+  if (!node.storageKey && isDrawing(node.name)) return '🎨';
   const m = node.mimeType ?? '';
   if (m === DOC_MIME) return '📃';
   if (m.startsWith('image/')) return '🖼️';
@@ -39,8 +43,16 @@ export interface Crumb {
 
 const FS_CHANGED = 'browseros:fs-changed';
 
-export function notifyFsChanged(): void {
-  if (typeof window !== 'undefined') window.dispatchEvent(new Event(FS_CHANGED));
+/** `node`: the item that changed on the server, when it is known. */
+export function notifyFsChanged(node?: { id: string; updatedAt?: string }): void {
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent(FS_CHANGED, { detail: node }));
+}
+
+/** Calls fn for every item the server reports as changed; returns the unsubscribe. */
+export function onNodeChanged(fn: (node: { id: string; updatedAt?: string }) => void): () => void {
+  const handler = (e: Event) => { const node = (e as CustomEvent).detail; if (node?.id) fn(node); };
+  window.addEventListener(FS_CHANGED, handler);
+  return () => window.removeEventListener(FS_CHANGED, handler);
 }
 
 /** Calls fn (at most once per burst of changes); returns the unsubscribe. */
@@ -287,6 +299,18 @@ export const documentTitle = (name: string) => (name.endsWith(DOC_EXTENSION) ? n
 
 export const createDocument = (parentId: string | null) => createTextFile(parentId, `Untitled document${DOC_EXTENSION}`, '', DOC_MIME);
 
+// ─── Spreadsheets ─────────────────────────────────────────────────────────────
+
+export const spreadsheetTitle = (name: string) => (isSpreadsheet(name) ? name.slice(0, -SHEET_EXTENSION.length) : name);
+
+export const createSpreadsheet = (parentId: string | null) => createTextFile(parentId, `Untitled spreadsheet${SHEET_EXTENSION}`, '', 'text/csv');
+
+// ─── Drawings ─────────────────────────────────────────────────────────────────
+
+export const drawingTitle = (name: string) => (isDrawing(name) ? name.slice(0, -DRAWING_EXTENSION.length) : name);
+
+export const createDrawing = (parentId: string | null) => createTextFile(parentId, `Untitled drawing${DRAWING_EXTENSION}`);
+
 // ─── Opening ──────────────────────────────────────────────────────────────────
 
 /** Opens a file in the app for it, or a folder in File Explorer at the given breadcrumbs. */
@@ -307,14 +331,24 @@ export function openNode(
     });
     return;
   }
+  if (node.type === 'FILE' && !node.storageKey && isCalendar(node.name)) {
+    useCalendarStore.setState({ toImport: { id: node.id, name: node.name } });
+    openWindow({
+      instanceId: 'calendar', appId: 'calendar', title: 'Calendar',
+      x: at(60), y: at(40), width: 920, height: 640,
+      isMinimized: false, isMaximized: false, appState: {},
+    });
+    return;
+  }
   if (node.type === 'FILE' && opensInViewer(node)) {
     openWindow({
-      instanceId: `file-viewer-${node.id}`,
+      // Not named after the file: the window can go on to other pictures
+      instanceId: `file-viewer-${node.id}-${Date.now()}`,
       appId: 'file-viewer',
       title: node.name,
       x: at(70), y: at(50), width: 800, height: 600,
       isMinimized: false, isMaximized: false,
-      appState: { fileId: node.id, fileName: node.name, mimeType: node.mimeType },
+      appState: { fileId: node.id, fileName: node.name, mimeType: node.mimeType, parentId: node.parentId },
     });
     return;
   }
@@ -329,6 +363,28 @@ export function openNode(
     });
     return;
   }
+  if (isSpreadsheet(node.name)) {
+    openWindow({
+      instanceId: `sheets-${node.id}`,
+      appId: 'sheets',
+      title: spreadsheetTitle(node.name),
+      x: at(60), y: at(40), width: 960, height: 640,
+      isMinimized: false, isMaximized: false,
+      appState: { fileId: node.id, fileName: node.name },
+    });
+    return;
+  }
+  if (isDrawing(node.name)) {
+    openWindow({
+      instanceId: `paint-${node.id}`,
+      appId: 'paint',
+      title: drawingTitle(node.name),
+      x: at(60), y: at(30), width: 980, height: 700,
+      isMinimized: false, isMaximized: false,
+      appState: { fileId: node.id, fileName: node.name },
+    });
+    return;
+  }
   if (opensInCode(node.name)) {
     openWindow({
       instanceId: `code-${node.id}`,
@@ -340,6 +396,12 @@ export function openNode(
     });
     return;
   }
+  openAsText(openWindow, node);
+}
+
+/** Opens a file in the text editor, also one that has an app of its own. */
+export function openAsText(openWindow: (w: Omit<WindowInstance, 'zIndex'>) => void, node: NodeRef): void {
+  const at = (n: number) => Math.round(Math.random() * 50 + n);
   openWindow({
     instanceId: `text-editor-${node.id}`,
     appId: 'text-editor',

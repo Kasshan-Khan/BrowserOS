@@ -2,10 +2,12 @@
 
 import type { AppWindowProps } from '@/registry/app-registry';
 import { viewerKind } from '@/lib/files';
+import { PictureViewer } from './PictureViewer';
 
 // Shows an uploaded file: images, PDFs, audio and video inline; anything else
 // as a download. The bytes come from /api/fs/:id/download (permission-checked).
-export default function FileViewer({ appState }: AppWindowProps) {
+export default function FileViewer(props: AppWindowProps) {
+  const { appState } = props;
   const fileId = appState.fileId as string | undefined;
   const fileName = (appState.fileName as string | undefined) ?? 'File';
   const mimeType = appState.mimeType as string | undefined;
@@ -13,6 +15,7 @@ export default function FileViewer({ appState }: AppWindowProps) {
 
   const src = `/api/fs/${encodeURIComponent(fileId)}/download`;
   const kind = viewerKind(mimeType);
+  if (kind === 'image') return <PictureViewer {...props} />;
 
   return (
     <div className="flex flex-col h-full" style={{ background: '#11111b', color: '#cdd6f4' }}>
@@ -23,10 +26,6 @@ export default function FileViewer({ appState }: AppWindowProps) {
         </a>
       </div>
       <div className="flex-1 min-h-0 flex items-center justify-center overflow-auto">
-        {kind === 'image' && (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img src={src} alt={fileName} className="max-w-full max-h-full object-contain" />
-        )}
         {kind === 'pdf' && <iframe src={src} title={fileName} className="w-full h-full border-0 bg-white" />}
         {kind === 'audio' && <audio src={src} controls className="w-4/5" />}
         {kind === 'video' && <video src={src} controls className="max-w-full max-h-full" />}

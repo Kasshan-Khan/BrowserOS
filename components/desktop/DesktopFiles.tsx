@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useWindowStore } from '@/store/window.store';
+import type { DesktopFolderData } from '@/types/desktop';
 import {
   type NodeRef, type Crumb,
   ensureHomeFolder, listFolder, onFsChanged,
@@ -9,9 +10,9 @@ import {
 } from '@/lib/client/fs';
 
 /** The files in /home/Desktop, kept up to date. */
-export function useDesktopFolder() {
-  const [folder, setFolder] = useState<{ home: NodeRef; folder: NodeRef } | null>(null);
-  const [files, setFiles] = useState<NodeRef[]>([]);
+export function useDesktopFolder(initial: DesktopFolderData | null) {
+  const [folder, setFolder] = useState<{ home: NodeRef; folder: NodeRef } | null>(initial);
+  const [files, setFiles] = useState<NodeRef[]>(initial?.files ?? []);
 
   // Only the newest load may set the files: an older, slower response could
   // otherwise bring back a file that was just moved away
@@ -33,9 +34,9 @@ export function useDesktopFolder() {
   }, [folder]);
 
   useEffect(() => {
-    load();
+    if (!folder) load(); // not sent with the page, or gone
     return onFsChanged(load);
-  }, [load]);
+  }, [load, folder]);
 
   return { folder, files };
 }

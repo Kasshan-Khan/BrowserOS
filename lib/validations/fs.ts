@@ -34,6 +34,16 @@ export const grantPermissionSchema = z.object({
   level: z.enum(['VIEWER', 'EDITOR']),
 });
 
+export const createCommentSchema = z.object({
+  body: z.string().trim().min(1, 'Write something first').max(2000, 'Comments can be up to 2,000 characters'),
+  threadId: z.string().cuid().optional(),
+  quote: z.string().max(500).optional(),
+  // Yjs relative positions as JSON text; the server only stores them
+  anchor: z.object({ from: z.string().max(300), to: z.string().max(300) }).optional(),
+});
+
+export const updateCommentSchema = z.object({ resolved: z.boolean() });
+
 export const searchSchema = z.object({
   q: z.string().min(1).max(255),
   limit: z.coerce.number().int().min(1).max(100).default(20),

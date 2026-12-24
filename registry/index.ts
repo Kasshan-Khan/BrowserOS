@@ -18,6 +18,7 @@ const CollabEditor = lazy(() => import('@/components/apps/collab-editor/CollabEd
 const VideoCall = lazy(() => import('@/components/apps/video-call/VideoCall'));
 const AirDrop = lazy(() => import('@/components/apps/airdrop/AirDrop'));
 const Trash = lazy(() => import('@/components/apps/trash/Trash'));
+const Documents = lazy(() => import('@/components/apps/documents/Documents'));
 const FileViewer = lazy(() => import('@/components/apps/file-viewer/FileViewer'));
 
 export function registerBuiltinApps(): void {
@@ -57,6 +58,18 @@ export function registerBuiltinApps(): void {
     allowMultiple: true,
     component: TextEditor,
     categories: ['editor', 'text', 'code', 'files'],
+  });
+
+  appRegistry.register({
+    id: 'documents',
+    name: 'Documents',
+    icon: '📃',
+    description: 'Write formatted documents with friends, with comments and version history',
+    defaultSize: { width: 960, height: 680 },
+    minSize: { width: 420, height: 360 },
+    allowMultiple: true,
+    component: Documents,
+    categories: ['documents', 'writing', 'word', 'editor', 'collab', 'comments'],
   });
 
   appRegistry.register({

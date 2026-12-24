@@ -3,7 +3,7 @@ import { getSession } from '@/lib/auth/session';
 import { listAccess, shareNode, unshareNode } from '@/lib/vfs/sharing';
 import { grantPermissionSchema } from '@/lib/validations/fs';
 import { audit } from '@/lib/audit';
-import { emitFsEvent, Events } from '@/lib/socket/server';
+import { emitFsEvent, Events, refreshDocRooms } from '@/lib/socket/server';
 import { ok, badRequest, noContent, unauthorized, handleApiError, getClientIp } from '@/lib/api';
 
 type Params = { params: Promise<{ nodeId: string }> };
@@ -41,6 +41,7 @@ export async function POST(request: NextRequest, { params }: Params) {
 
     if (isNew) emitFsEvent(input.userId, Events.FS_SHARED, { name: node.name, from: session.displayName });
     else emitFsEvent(input.userId, Events.FS_SHARES_CHANGED, {});
+    await refreshDocRooms([input.userId]);
     return ok({ permission });
   } catch (error) {
     return handleApiError(error);
@@ -69,6 +70,7 @@ export async function DELETE(request: NextRequest, { params }: Params) {
     });
 
     emitFsEvent(targetUserId, Events.FS_SHARES_CHANGED, {});
+    await refreshDocRooms([targetUserId]);
     return noContent();
   } catch (error) {
     return handleApiError(error);

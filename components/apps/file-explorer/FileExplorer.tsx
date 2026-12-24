@@ -5,7 +5,7 @@ import type { AppWindowProps } from '@/registry/app-registry';
 import type { FsNodeClient } from '@/store/fs.store';
 import { useWindowStore } from '@/store/window.store';
 import {
-  type Crumb, onFsChanged, notifyFsChanged, openNode, deleteNodes,
+  type Crumb, onFsChanged, notifyFsChanged, openNode, deleteNodes, createDocument,
   startNodeDrag, isNodeDrag, isUploadDrag, handleDrop, uploadFiles, nodeIcon,
 } from '@/lib/client/fs';
 import { formatBytes } from '@/lib/files';
@@ -131,6 +131,14 @@ export default function FileExplorer({ instanceId, appState, onStateChange, onCl
       }
     } catch (err) {
       console.error('Failed to create', err);
+    }
+  }
+
+  async function newDocument() {
+    try {
+      openNode(openWindow, await createDocument(currentId));
+    } catch (err) {
+      showToast({ type: 'error', message: (err as Error).message || 'Could not create the document' });
     }
   }
 
@@ -294,6 +302,7 @@ export default function FileExplorer({ instanceId, appState, onStateChange, onCl
         {canAdd && <>
         <button onClick={() => createNew('DIRECTORY')} className="px-2 py-1 rounded text-xs hover:bg-white/10" title="New Folder">📁+</button>
         <button onClick={() => createNew('FILE')} className="px-2 py-1 rounded text-xs hover:bg-white/10" title="New File">📄+</button>
+        <button onClick={newDocument} className="px-2 py-1 rounded text-xs hover:bg-white/10" title="New document">📃+</button>
         <label className="px-2 py-1 rounded text-xs hover:bg-white/10 cursor-pointer" title="Upload files">
           ⬆
           <input

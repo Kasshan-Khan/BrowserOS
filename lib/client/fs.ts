@@ -4,6 +4,7 @@
 import type { DragEvent } from 'react';
 import { showToast } from '@/components/ui/Toast';
 import { MAX_UPLOAD_BYTES, opensInViewer } from '@/lib/files';
+import { DOC_EXTENSION, DOC_MIME, isDocument } from '@/lib/docs/format';
 import type { WindowInstance } from '@/store/window.store';
 
 export interface NodeRef {
@@ -19,6 +20,7 @@ export interface NodeRef {
 export function nodeIcon(node: Pick<NodeRef, 'type' | 'mimeType' | 'storageKey'>): string {
   if (node.type === 'DIRECTORY') return '📁';
   const m = node.mimeType ?? '';
+  if (m === DOC_MIME) return '📃';
   if (m.startsWith('image/')) return '🖼️';
   if (m === 'application/pdf') return '📕';
   if (m.startsWith('audio/')) return '🎵';
@@ -231,6 +233,13 @@ export async function listFolder(parentId: string | null): Promise<NodeRef[] | n
   return data.nodes ?? [];
 }
 
+/** A folder in the user's home by name, or home itself when there is none. */
+export async function findHomeFolder(name: string): Promise<NodeRef | null> {
+  const home = (await listFolder(null))?.find((n) => n.name === 'home' && n.type === 'DIRECTORY');
+  if (!home) return null;
+  return (await listFolder(home.id))?.find((n) => n.name === name && n.type === 'DIRECTORY') ?? home;
+}
+
 /** The user's /home/Desktop folder, created if it is missing. */
 export async function findDesktopFolder(): Promise<{ home: NodeRef; desktop: NodeRef } | null> {
   const root = await listFolder(null);
@@ -251,15 +260,53 @@ export async function findDesktopFolder(): Promise<{ home: NodeRef; desktop: Nod
   return { home, desktop };
 }
 
+/** Creates a text file; numbered when the name is taken. */
+export async function createTextFile(parentId: string | null, name: string, content = '', mimeType = 'text/plain'): Promise<NodeRef> {
+  const dot = name.lastIndexOf('.');
+  const [base, ext] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ''];
+  for (let i = 1; ; i++) {
+    const res = await fetch('/api/fs', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      body: JSON.stringify({ name: i > 1 ? `${base} ${i}${ext}` : name, type: 'FILE', parentId, content, mimeType }),
+    });
+    const body = await res.json().catch(() => null);
+    if (res.ok) {
+      notifyFsChanged();
+      return body.data.node as NodeRef;
+    }
+    if (res.status !== 409 || i >= 50) throw new Error(body?.error ?? `Could not create "${name}"`);
+  }
+}
+
+// ─── Documents ────────────────────────────────────────────────────────────────
+
+/** A document's name without its extension. */
+export const documentTitle = (name: string) => (name.endsWith(DOC_EXTENSION) ? name.slice(0, -DOC_EXTENSION.length) : name);
+
+export const createDocument = (parentId: string | null) => createTextFile(parentId, `Untitled document${DOC_EXTENSION}`, '', DOC_MIME);
+
 // ─── Opening ──────────────────────────────────────────────────────────────────
 
-/** Opens a file in the text editor, or a folder in File Explorer at the given breadcrumbs. */
+/** Opens a file in the app for it, or a folder in File Explorer at the given breadcrumbs. */
 export function openNode(
   openWindow: (w: Omit<WindowInstance, 'zIndex'>) => void,
   node: NodeRef,
   crumbsToNode: Crumb[] = [{ id: null, name: 'Home' }, { id: node.id, name: node.name }],
 ): void {
   const at = (n: number) => Math.round(Math.random() * 50 + n);
+  if (node.type === 'FILE' && isDocument(node)) {
+    openWindow({
+      instanceId: `documents-${node.id}`,
+      appId: 'documents',
+      title: documentTitle(node.name),
+      x: at(60), y: at(40), width: 960, height: 680,
+      isMinimized: false, isMaximized: false,
+      appState: { fileId: node.id, fileName: node.name },
+    });
+    return;
+  }
   if (node.type === 'FILE' && opensInViewer(node)) {
     openWindow({
       instanceId: `file-viewer-${node.id}`,

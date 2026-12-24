@@ -1,7 +1,7 @@
 'use client';
 
-import { useEffect, useRef } from 'react';
-import { notifyFsChanged } from '@/lib/client/fs';
+import { useEffect, useRef, useState } from 'react';
+import { documentTitle, notifyFsChanged } from '@/lib/client/fs';
 import { showToast } from '@/components/ui/Toast';
 import { io, type Socket } from 'socket.io-client';
 import { useDesktopStore } from '@/store/desktop.store';
@@ -133,6 +133,10 @@ function registerGlobalHandlers(socket: Socket): void {
   });
   socket.on('fs:shares_changed', () => notifyFsChanged());
 
+  socket.on('doc:commented', ({ name, from }: { name: string; from: string }) => {
+    showToast({ type: 'info', message: `${from} commented on "${documentTitle(name)}"`, duration: 6000 });
+  });
+
   // Signed out from another device: the login page drops the dead cookie
   socket.on('session:ended', () => {
     window.location.assign('/login?session_expired=1');
@@ -179,6 +183,14 @@ function registerGlobalHandlers(socket: Socket): void {
       });
     }
   });
+}
+
+/** The shared connection as state: components are rendered again once it exists. */
+export function useLiveSocket(): Socket | null {
+  const isAuthenticated = useAuthStore((s) => s.isAuthenticated);
+  const [socket, setSocket] = useState<Socket | null>(null);
+  useEffect(() => setSocket(isAuthenticated ? getSocket() : null), [isAuthenticated]);
+  return socket;
 }
 
 export function useSocket() {

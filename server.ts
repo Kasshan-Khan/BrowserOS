@@ -3,6 +3,7 @@ import { createServer } from 'http';
 import next from 'next';
 import { initSocketIO } from './lib/socket/server';
 import { scheduleTrashCleanup } from './lib/vfs/cleanup';
+import { savePendingDocuments } from './lib/docs/store';
 import { CLIENT_IP_HEADER, clientIpFrom, isPrivateAddress } from './lib/client-ip';
 
 const dev = process.env.NODE_ENV !== 'production';
@@ -51,6 +52,15 @@ app.prepare().then(() => {
     console.log(`> Socket.IO attached`);
     scheduleTrashCleanup();
   });
+
+  // Render stops the old server with SIGTERM on every deploy: first put the
+  // latest document edits into their files
+  const stop = () => {
+    setTimeout(() => process.exit(0), 8000).unref();
+    void savePendingDocuments().finally(() => process.exit(0));
+  };
+  process.once('SIGTERM', stop);
+  process.once('SIGINT', stop);
 }).catch((err) => {
   console.error(err);
   process.exit(1);

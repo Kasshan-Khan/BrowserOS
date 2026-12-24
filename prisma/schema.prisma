@@ -92,6 +92,7 @@ model User {
   groupMemberships   GroupMember[]
   sentTransfers      FileTransfer[]       @relation("SentTransfers")
   receivedTransfers  FileTransfer[]       @relation("ReceivedTransfers")
+  docComments        DocComment[]
 
   @@index([email])
   @@index([username])
@@ -199,6 +200,7 @@ model FsNode {
   owner       User           @relation("FsNodeOwner", fields: [ownerId], references: [id])
   permissions FsPermission[]
   versions    FileVersion[]
+  comments    DocComment[]
 
   @@index([parentId])
   @@index([ownerId])
@@ -221,6 +223,29 @@ model FileVersion {
 
   @@index([nodeId, savedAt])
   @@map("file_versions")
+}
+
+/// Comments on a document (Documents app). Replies point to the comment that
+/// started the thread; only that one has a quote, an anchor and resolvedAt.
+model DocComment {
+  id         String    @id @default(cuid())
+  nodeId     String
+  authorId   String
+  threadId   String?
+  body       String
+  quote      String?   // the text it is about, as it was then
+  anchor     Json?     // { from, to }: Yjs relative positions, which move with the text
+  resolvedAt DateTime?
+  createdAt  DateTime  @default(now())
+
+  node    FsNode       @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+  author  User         @relation(fields: [authorId], references: [id], onDelete: Cascade)
+  thread  DocComment?  @relation("Thread", fields: [threadId], references: [id], onDelete: Cascade)
+  replies DocComment[] @relation("Thread")
+
+  @@index([nodeId, createdAt])
+  @@index([threadId])
+  @@map("doc_comments")
 }
 
 model FsPermission {

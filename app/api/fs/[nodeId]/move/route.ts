@@ -4,7 +4,7 @@ import { moveNode, nodeFor } from '@/lib/vfs';
 import { audienceOf, notifyFs, notifyNode } from '@/lib/vfs/notify';
 import { moveNodeSchema } from '@/lib/validations/fs';
 import { audit } from '@/lib/audit';
-import { Events } from '@/lib/socket/server';
+import { Events, refreshDocRooms } from '@/lib/socket/server';
 import { ok, unauthorized, handleApiError, getClientIp } from '@/lib/api';
 
 type Params = { params: Promise<{ nodeId: string }> };
@@ -32,6 +32,7 @@ export async function POST(request: NextRequest, { params }: Params) {
     const after = await audienceOf([nodeId]);
     notifyNode(after, Events.FS_NODE_MOVED, node);
     notifyFs(before.filter((id) => !after.includes(id)), Events.FS_NODE_DELETED, { nodeId });
+    await refreshDocRooms([...before, ...after]);
 
     return ok({ node: nodeFor(session.userId, node) });
   } catch (error) {

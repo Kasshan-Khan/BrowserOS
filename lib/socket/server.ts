@@ -14,6 +14,7 @@ import {
   loadCollabState,
   MAX_UPDATE_BYTES,
 } from '@/lib/collab/store';
+import { initDocs, registerDocHandlers } from '@/lib/socket/docs';
 
 // ─── Global singleton ─────────────────────────────────────────────────────────
 
@@ -30,6 +31,7 @@ export const Rooms = {
   session: (sessionId: string) => `session:${sessionId}`,
   collabSession: (sessionId: string) => `collab:session:${sessionId}`,
   groupChat: (groupId: string) => `group:${groupId}`,
+  doc: (nodeId: string) => `doc:${nodeId}`,
 } as const;
 
 // ─── Event names ──────────────────────────────────────────────────────────────
@@ -77,6 +79,15 @@ export const Events = {
   COLLAB_LEAVE: 'collab:leave',
   COLLAB_UPDATE: 'collab:update',
   COLLAB_CURSOR_MOVE: 'collab:cursor_move',
+
+  // Documents app
+  DOC_UPDATE: 'doc:update',
+  DOC_CURSOR: 'doc:cursor',
+  DOC_PEER_JOINED: 'doc:peer_joined',
+  DOC_PEER_LEFT: 'doc:peer_left',
+  DOC_REJOIN: 'doc:rejoin', // access may have changed: join again to find out
+  DOC_COMMENTS_CHANGED: 'doc:comments_changed',
+  DOC_COMMENTED: 'doc:commented', // to the owner and others in the thread, wherever they are
 
   // WebRTC signaling
   CALL_INITIATE: 'call:initiate',
@@ -184,6 +195,7 @@ export function initSocketIO(httpServer: HTTPServer): SocketIOServer {
 
   // Redis adapter for horizontal scaling
   io.adapter(createAdapter(redisPub, redisSub));
+  initDocs();
 
   // ─── Authentication middleware ─────────────────────────────────────────────
 
@@ -218,6 +230,7 @@ export function initSocketIO(httpServer: HTTPServer): SocketIOServer {
 
       socket.data.userId = session.userId;
       socket.data.username = session.username;
+      socket.data.displayName = session.displayName;
       socket.data.sessionId = session.sessionId;
       socket.data.sessionToken = sessionToken;
 
@@ -324,6 +337,8 @@ export function initSocketIO(httpServer: HTTPServer): SocketIOServer {
         column,
       });
     }));
+
+    registerDocHandlers(io, socket, safely);
 
     // ─── WebRTC signaling relay ──────────────────────────────────────────────
     // Signals are only relayed between friends or members of a shared group.
@@ -485,6 +500,35 @@ export function endSocketSessions(sessionIds: string[]): void {
   const rooms = sessionIds.map(Rooms.session);
   io.to(rooms).emit(Events.SESSION_ENDED, {});
   io.in(rooms).disconnectSockets(true);
+}
+
+/** To everyone who has the document open. */
+export function emitDocEvent(nodeId: string, event: string, data: unknown): void {
+  getIO()?.to(Rooms.doc(nodeId)).emit(event, data);
+}
+
+/**
+ * After sharing changed or files were deleted: takes these users out of the
+ * documents they have open (or only the given ones) and has their browsers
+ * join again, which checks their access.
+ */
+export async function refreshDocRooms(userIds: string[], nodeIds?: string[]): Promise<void> {
+  const io = getIO();
+  if (!io) return;
+  try {
+    const only = nodeIds && new Set(nodeIds.map(Rooms.doc));
+    for (const userId of new Set(userIds)) {
+      for (const socket of await io.in(Rooms.userFs(userId)).fetchSockets()) {
+        for (const room of socket.rooms) {
+          if (!room.startsWith('doc:') || (only && !only.has(room))) continue;
+          socket.leave(room);
+          socket.emit(Events.DOC_REJOIN, { nodeId: room.slice('doc:'.length) });
+        }
+      }
+    }
+  } catch (err) {
+    console.error('[Docs] Could not refresh access:', err);
+  }
 }
 
 export function emitDesktopEvent(userId: string, event: string, data: unknown): void {

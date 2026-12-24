@@ -4,7 +4,7 @@ import { readFile, writeFile, renameNode, deleteNode, nodeFor } from '@/lib/vfs'
 import { audienceOf, notifyFs, notifyNode } from '@/lib/vfs/notify';
 import { updateNodeSchema } from '@/lib/validations/fs';
 import { audit } from '@/lib/audit';
-import { Events } from '@/lib/socket/server';
+import { Events, refreshDocRooms } from '@/lib/socket/server';
 import { ok, badRequest, noContent, unauthorized, handleApiError, getClientIp } from '@/lib/api';
 
 type Params = { params: Promise<{ nodeId: string }> };
@@ -80,7 +80,9 @@ export async function DELETE(request: NextRequest, { params }: Params) {
       ipAddress: getClientIp(request),
     });
 
-    notifyFs(await audienceOf(ids), Events.FS_NODE_DELETED, { nodeId });
+    const audience = await audienceOf(ids);
+    notifyFs(audience, Events.FS_NODE_DELETED, { nodeId });
+    await refreshDocRooms(audience, ids);
 
     return noContent();
   } catch (error) {

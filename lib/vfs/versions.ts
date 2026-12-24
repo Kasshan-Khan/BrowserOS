@@ -1,6 +1,8 @@
 import { prisma } from '@/lib/db';
 import { assertPermission } from '@/lib/rbac';
 import { VfsError } from '@/lib/vfs/errors';
+import { isDocument } from '@/lib/docs/format';
+import { restoreDocument } from '@/lib/docs/restore';
 import { MAX_HISTORY_BYTES, MAX_VERSIONS, MAX_VERSION_BYTES, shouldKeepVersion } from '@/lib/vfs/version-rules';
 import type { FsNode } from '@prisma/client';
 
@@ -122,6 +124,7 @@ export async function readVersion(userId: string, nodeId: string, versionId: str
 /** Brings an earlier version back. What it replaces becomes a version too, so this can be undone. */
 export async function restoreVersion(userId: string, nodeId: string, versionId: string): Promise<FsNode> {
   const { node, version } = await readVersion(userId, nodeId, versionId);
+  if (isDocument(node)) return restoreDocument(node, version.content, userId);
   return saveContent(node, version.content, userId, { keepCurrent: true });
 }
 

@@ -1,11 +1,14 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import { format, isToday, isYesterday } from 'date-fns';
 import { WindowDialog } from '@/components/ui/WindowDialog';
 import { showToast } from '@/components/ui/Toast';
 import { notifyFsChanged } from '@/lib/client/fs';
 import { formatBytes } from '@/lib/files';
+import { DOC_EXTENSION, parseDocument } from '@/lib/docs/format';
+
+const DocumentPreview = lazy(() => import('@/components/apps/documents/DocumentPreview'));
 
 interface Version {
   id: string;
@@ -39,6 +42,7 @@ export function VersionHistory({ node, onClose }: { node: { id: string; name: st
   const [text, setText] = useState<string | null>(null);
   const [error, setError] = useState('');
   const [restoring, setRestoring] = useState(false);
+  const isDoc = node.name.endsWith(DOC_EXTENSION) && !!parseDocument(text);
 
   useEffect(() => {
     getJson(`/api/fs/${node.id}/versions`)
@@ -107,7 +111,9 @@ export function VersionHistory({ node, onClose }: { node: { id: string; name: st
           className="flex-1 min-h-0 min-w-0 overflow-auto rounded-lg p-3"
           style={{ background: '#11111b', userSelect: 'text' }}
         >
-          <pre className="text-xs leading-5 whitespace-pre-wrap break-words">{text === null ? 'Loading…' : text || '(empty)'}</pre>
+          {text !== null && isDoc
+            ? <Suspense fallback={null}><DocumentPreview content={text} /></Suspense>
+            : <pre className="text-xs leading-5 whitespace-pre-wrap break-words">{text === null ? 'Loading…' : text || '(empty)'}</pre>}
         </div>
       </div>
       <div className="flex justify-end gap-2 mt-3">

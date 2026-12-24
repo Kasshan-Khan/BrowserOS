@@ -4,6 +4,8 @@ import { canRemove, levelFromChain, type AccessLevel } from '@/lib/vfs/access';
 import { VfsError } from '@/lib/vfs/errors';
 import { assertSpace } from '@/lib/vfs/quota';
 import { saveContent } from '@/lib/vfs/versions';
+import { isDocument } from '@/lib/docs/format';
+import { saveDocument } from '@/lib/docs/store';
 import { copyObject, deleteObjects } from '@/lib/storage';
 import type { FsNode, FsNodeType } from '@prisma/client';
 
@@ -159,6 +161,7 @@ export async function writeFile(
   if (!node || node.isDeleted) throw new VfsError('File not found', 404);
   if (node.type !== 'FILE') throw new VfsError('Cannot write to a directory');
   if (node.storageKey) throw new VfsError('This file cannot be edited as text');
+  if (isDocument(node)) throw new VfsError('This is a document: open it in the Documents app to edit it');
 
   return saveContent(node, content, userId);
 }
@@ -241,8 +244,9 @@ export async function copyNode(
 ): Promise<FsNode> {
   await assertPermission(userId, nodeId, 'VIEWER');
 
-  const node = await prisma.fsNode.findUnique({ where: { id: nodeId } });
+  let node = await prisma.fsNode.findUnique({ where: { id: nodeId } });
   if (!node || node.isDeleted) throw new VfsError('Node not found', 404);
+  if (isDocument(node)) node = (await saveDocument(nodeId)) ?? node; // include the latest edits
 
   const parent = newParentId ? await writableFolder(userId, newParentId) : null;
   const inside = await descendantIds(nodeId);

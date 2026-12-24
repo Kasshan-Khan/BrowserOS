@@ -3,7 +3,7 @@
 import { useEffect, useId, useRef, type ReactNode } from 'react';
 
 /** A dialog inside an app window (the window must be position: relative). Escape or a click outside closes it. */
-export function WindowDialog({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+export function WindowDialog({ title, onClose, children, wide }: { title: string; onClose: () => void; children: ReactNode; wide?: boolean }) {
   const titleId = useId();
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => ref.current?.focus(), []);
@@ -21,7 +21,7 @@ export function WindowDialog({ title, onClose, children }: { title: string; onCl
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className="w-full max-w-sm max-h-full overflow-auto rounded-xl p-4 outline-none text-sm"
+        className={`w-full ${wide ? 'max-w-3xl' : 'max-w-sm'} max-h-full overflow-auto rounded-xl p-4 outline-none text-sm`}
         style={{ background: '#181825', border: '1px solid rgba(255,255,255,0.1)', boxShadow: '0 20px 60px rgba(0,0,0,0.6)', color: '#cdd6f4' }}
       >
         <h2 id={titleId} className="font-semibold text-base mb-3 break-words">{title}</h2>

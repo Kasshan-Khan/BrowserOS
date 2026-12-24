@@ -3,6 +3,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import type { AppWindowProps } from '@/registry/app-registry';
 import { notifyFsChanged, onFsChanged } from '@/lib/client/fs';
+import { VersionHistory } from '@/components/files/VersionHistory';
 
 export default function TextEditor({ instanceId, appState, onStateChange, onClose }: AppWindowProps) {
   const [content, setContent] = useState((appState.content as string) ?? '');
@@ -12,6 +13,7 @@ export default function TextEditor({ instanceId, appState, onStateChange, onClos
   const [isSaving, setIsSaving] = useState(false);
   const [saveMessage, setSaveMessage] = useState('');
   const [saveError, setSaveError] = useState('');
+  const [showHistory, setShowHistory] = useState(false);
   // Why the file cannot be edited: shared as view only, or gone
   const [locked, setLocked] = useState<'view-only' | 'gone' | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -142,7 +144,10 @@ export default function TextEditor({ instanceId, appState, onStateChange, onClos
   const charCount = content.length;
 
   return (
-    <div className="flex flex-col h-full" style={{ background: '#1e1e2e', color: '#cdd6f4' }}>
+    <div className="relative flex flex-col h-full" style={{ background: '#1e1e2e', color: '#cdd6f4' }}>
+      {fileId && showHistory && (
+        <VersionHistory node={{ id: fileId, name: fileName }} onClose={() => setShowHistory(false)} />
+      )}
       {/* Toolbar */}
       <div
         className="flex items-center gap-2 px-3 py-1.5 flex-shrink-0"
@@ -162,6 +167,16 @@ export default function TextEditor({ instanceId, appState, onStateChange, onClos
         )}
         {saveMessage && !saveError && (
           <span className="text-xs" style={{ color: '#a6e3a1' }}>{saveMessage}</span>
+        )}
+        {fileId && !locked && (
+          <button
+            onClick={() => setShowHistory(true)}
+            className="px-2.5 py-1 rounded text-xs hover:bg-white/10 transition-colors"
+            title="Version history"
+            aria-label="Version history"
+          >
+            🕘
+          </button>
         )}
         <button
           onClick={fileId ? () => save(content) : handleSaveAs}

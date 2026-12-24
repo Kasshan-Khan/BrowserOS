@@ -13,6 +13,7 @@ import { showToast } from '@/components/ui/Toast';
 import { ConfirmDialog } from '@/components/ui/WindowDialog';
 import { useAuthStore } from '@/store/auth.store';
 import { ShareDialog } from './ShareDialog';
+import { VersionHistory } from '@/components/files/VersionHistory';
 
 // "Shared with me" looks like a folder at the top level, but its contents are
 // files and folders in other people's file systems
@@ -45,6 +46,7 @@ export default function FileExplorer({ instanceId, appState, onStateChange, onCl
   const [folderGone, setFolderGone] = useState(false);
   const [sharing, setSharing] = useState<FsNodeClient | null>(null);
   const [removing, setRemoving] = useState<FsNodeClient | null>(null);
+  const [history, setHistory] = useState<FsNodeClient | null>(null);
   const userId = useAuthStore((s) => s.user?.id);
   const inShared = currentId === SHARED_ID;
   const canAdd = !inShared && !folderGone && access !== 'VIEWER';
@@ -161,7 +163,7 @@ export default function FileExplorer({ instanceId, appState, onStateChange, onCl
   function showMenu(e: React.MouseEvent, node: FsNodeClient) {
     e.preventDefault();
     e.stopPropagation();
-    setContextMenu({ x: Math.min(e.clientX, window.innerWidth - 220), y: Math.min(e.clientY, window.innerHeight - 170), nodeId: node.id });
+    setContextMenu({ x: Math.min(e.clientX, window.innerWidth - 220), y: Math.min(e.clientY, window.innerHeight - 200), nodeId: node.id });
     setSelected(new Set([node.id]));
   }
 
@@ -171,6 +173,7 @@ export default function FileExplorer({ instanceId, appState, onStateChange, onCl
     return {
       share: !inShared && level === 'OWNER',
       rename: level !== 'VIEWER',
+      history: level !== 'VIEWER' && node.type === 'FILE' && !node.storageKey,
       remove: canAdd, // deleting changes the folder it is in
       removeShared: inShared,
     };
@@ -425,6 +428,9 @@ export default function FileExplorer({ instanceId, appState, onStateChange, onCl
           {actionsFor(menuNode).rename && (
             <CtxMenuItem label="Rename" onClick={() => { setRenaming(menuNode.id); setRenameValue(menuNode.name); setViewMode('grid'); setContextMenu(null); }} />
           )}
+          {actionsFor(menuNode).history && (
+            <CtxMenuItem label="Version history" onClick={() => { setContextMenu(null); setHistory(menuNode); }} />
+          )}
           {actionsFor(menuNode).remove && (
             <CtxMenuItem label="Delete" danger onClick={() => { deleteSelected(); setContextMenu(null); }} />
           )}
@@ -435,6 +441,7 @@ export default function FileExplorer({ instanceId, appState, onStateChange, onCl
       )}
 
       {sharing && <ShareDialog node={sharing} onClose={() => setSharing(null)} />}
+      {history && <VersionHistory node={history} onClose={() => setHistory(null)} />}
       {removing && (
         <ConfirmDialog
           title={`Remove "${removing.name}"?`}

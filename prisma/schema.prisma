@@ -186,6 +186,8 @@ model FsNode {
   isDeleted   Boolean    @default(false)
   deletedAt   DateTime?
   path        String     // Denormalized full path for fast lookups: /home/user/docs
+  contentAt   DateTime?  // When the content was last saved, and by whom (renames
+  contentById String?    // and moves do not count): see lib/vfs/versions.ts
   createdAt   DateTime   @default(now())
   updatedAt   DateTime   @updatedAt
 
@@ -196,12 +198,29 @@ model FsNode {
   // Relations
   owner       User           @relation("FsNodeOwner", fields: [ownerId], references: [id])
   permissions FsPermission[]
+  versions    FileVersion[]
 
   @@index([parentId])
   @@index([ownerId])
   @@index([path])
   @@index([isDeleted])
   @@map("fs_nodes")
+}
+
+/// Earlier contents of a file, so they can be brought back.
+model FileVersion {
+  id        String   @id @default(cuid())
+  nodeId    String
+  content   String
+  size      Int
+  authorId  String?  // who saved it (no relation: it outlives their account)
+  savedAt   DateTime // when it was saved
+  createdAt DateTime @default(now()) // when it was replaced by newer content
+
+  node FsNode @relation(fields: [nodeId], references: [id], onDelete: Cascade)
+
+  @@index([nodeId, savedAt])
+  @@map("file_versions")
 }
 
 model FsPermission {

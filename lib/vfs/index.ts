@@ -3,6 +3,7 @@ import { accessChain, assertPermission, PermissionError } from '@/lib/rbac';
 import { canRemove, levelFromChain, type AccessLevel } from '@/lib/vfs/access';
 import { VfsError } from '@/lib/vfs/errors';
 import { assertSpace } from '@/lib/vfs/quota';
+import { saveContent } from '@/lib/vfs/versions';
 import { copyObject, deleteObjects } from '@/lib/storage';
 import type { FsNode, FsNodeType } from '@prisma/client';
 
@@ -96,6 +97,7 @@ export async function createNode({
       mimeType,
       size,
       path,
+      ...(type === 'FILE' ? { contentAt: new Date(), contentById: userId } : {}),
       permissions: { create: { userId: ownerId, level: 'OWNER', grantedBy: userId } },
     },
   });
@@ -158,13 +160,7 @@ export async function writeFile(
   if (node.type !== 'FILE') throw new VfsError('Cannot write to a directory');
   if (node.storageKey) throw new VfsError('This file cannot be edited as text');
 
-  return prisma.fsNode.update({
-    where: { id: nodeId },
-    data: {
-      content,
-      size: Buffer.byteLength(content, 'utf8'),
-    },
-  });
+  return saveContent(node, content, userId);
 }
 
 // ─── Rename node ──────────────────────────────────────────────────────────────

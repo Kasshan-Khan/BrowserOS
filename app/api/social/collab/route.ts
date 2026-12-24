@@ -3,6 +3,7 @@ import { prisma } from '@/lib/db';
 import { getSession } from '@/lib/auth/session';
 import { emitToUser, emitFsEvent, Events } from '@/lib/socket/server';
 import { redis } from '@/lib/redis';
+import { saveContent } from '@/lib/vfs/versions';
 import { z } from 'zod';
 import {
   COLLAB_TTL_SECONDS,
@@ -29,18 +30,14 @@ const createSessionSchema = z.object({
  * from the server's copy of the shared document, never from the request.
  * Returns false when the file no longer exists.
  */
-async function saveCollabToFile(sessionId: string, meta: CollabMeta): Promise<boolean> {
+async function saveCollabToFile(sessionId: string, meta: CollabMeta, userId: string): Promise<boolean> {
   const file = await prisma.fsNode.findFirst({
     where: { id: meta.fileId, ownerId: meta.ownerId, type: 'FILE', isDeleted: false },
-    select: { id: true },
   });
   if (!file) return false;
 
   const content = await getCollabText(sessionId, meta.content);
-  const node = await prisma.fsNode.update({
-    where: { id: file.id },
-    data: { content, size: Buffer.byteLength(content, 'utf8') },
-  });
+  const node = await saveContent(file, content, userId, { merged: true });
   emitFsEvent(meta.ownerId, Events.FS_NODE_UPDATED, { node });
   return true;
 }
@@ -160,7 +157,7 @@ export async function PUT(request: NextRequest) {
       return NextResponse.json({ error: 'Session not found' }, { status: 404 });
     }
 
-    if (!(await saveCollabToFile(sessionId, meta))) {
+    if (!(await saveCollabToFile(sessionId, meta, session.userId))) {
       return NextResponse.json({ error: 'The file no longer exists' }, { status: 410 });
     }
 
@@ -187,7 +184,7 @@ export async function DELETE(request: NextRequest) {
     }
 
     // Save final content back to the file
-    if (meta.fileId) await saveCollabToFile(sessionId, meta);
+    if (meta.fileId) await saveCollabToFile(sessionId, meta, session.userId);
 
     await deleteCollabDocument(sessionId);
     await unindexCollabSession(sessionId, [meta.ownerId, ...meta.participants]);

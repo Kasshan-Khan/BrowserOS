@@ -139,7 +139,7 @@ async function deleteUsers() {
   for (let i = 0; i < users.length; i += 1000) {
     const batch = users.slice(i, i + 1000);
     const ids = batch.map((u) => u.id);
-    const keys = batch.flatMap((u) => [`user_sessions:${u.id}`, ...u.sessions.flatMap((s) => [`session:${s.token}`, `session_touch:${s.token}`, `session_check:${s.token}`])]);
+    const keys = batch.flatMap((u) => [`user_sessions:${u.id}`, ...u.sessions.map((s) => `session:${s.token}`)]);
     await redis.del(...keys);
     await redis.srem('online_users', ...ids);
     await prisma.message.deleteMany({ where: { senderId: { in: ids } } });
@@ -155,7 +155,7 @@ async function deleteUsers() {
 let server;
 
 async function startServer() {
-  const child = spawn(process.execPath, ['--conditions', 'react-server', '--require', path.join(__dirname, 'monitor.cjs'), '--import', 'tsx', 'server.ts'], {
+  const child = spawn(process.execPath, ['--conditions', 'react-server', '--require', path.join(__dirname, 'monitor.cjs'), 'dist/server.js'], {
     env: { ...process.env, PORT: String(PORT) },
     stdio: ['ignore', 'ignore', 'pipe', 'ipc'],
   });

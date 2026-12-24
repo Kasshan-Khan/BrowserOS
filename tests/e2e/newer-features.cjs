@@ -52,6 +52,9 @@ module.exports = async ({ BASE, RUN_ID, alice, bob, carol, users, prisma, redis,
   await ask(a, 'doc:update', { nodeId: doc.id, update: edit((root) => root.insert(1, [paragraph('Second line')])) });
   const copy = await api(alice, 'POST', `/api/fs/${doc.id}/copy`, { newParentId: null, newName: `copy-${RUN_ID}.bdoc` });
   const copied = (await api(alice, 'GET', `/api/fs/${copy.json.data.node.id}`)).json.data.node;
+  const inDocs = async (q) => (await api(alice, 'GET', `/api/fs?inside=1&q=${encodeURIComponent(q)}`)).json.data.nodes.filter((n) => n.id === copy.json.data.node.id);
+  const [inDoc] = await inDocs('line\nsecond');
+  check('the text of documents can be searched, not how they are stored', inDoc?.snippet === 'First line Second line' && (await inDocs('browseros-document')).length === 0 && (await inDocs('"state"')).length === 0, JSON.stringify(inDoc));
   check('a copy has the edits that were not saved yet', JSON.parse(copied.content).text === 'First line\nSecond line', copied.content?.slice(0, 80));
 
   const anchor = { from: '{"type":null}', to: '{"type":null}' };
@@ -174,6 +177,48 @@ module.exports = async ({ BASE, RUN_ID, alice, bob, carol, users, prisma, redis,
   check('and sign in', (await api(null, 'POST', '/api/auth/login', { email: wanted.email, password: wanted.password })).status === 200);
   check('normal accounts cannot be turned into another one', (await api(alice, 'POST', '/api/auth/guest/keep', { ...wanted, username: 'x_y_z' })).status === 400);
 
+  // Times are UTC in the database, whatever time zone it is set to
+  const isNow = (time) => Math.abs(Date.now() - Date.parse(time)) < 60_000;
+  const timed = await make(alice, `timed-${RUN_ID}.txt`, { content: 'x' });
+  await api(alice, 'POST', `/api/fs/${timed.id}/copy`, { newParentId: null });
+  const times = (await api(alice, 'GET', `/api/fs?q=timed-${RUN_ID}`)).json.data.nodes;
+  check('new files and copies have the right time', times.length === 2 && times.every((n) => isNow(n.createdAt) && isNow(n.updatedAt)), JSON.stringify(times.map((n) => n.updatedAt)));
+
+  // ── Deleting an account ──
+  // (the guest is a normal account by now)
+  console.log('\nDeleting an account');
+  await clearAuthLimits(redis);
+  {
+    const group = await prisma.groupChat.create({ data: { name: `g-${RUN_ID}`, ownerId: guest.id, members: { create: [{ userId: guest.id }, { userId: alice.id }] } } });
+    const lonely = await prisma.groupChat.create({ data: { name: `l-${RUN_ID}`, ownerId: guest.id, members: { create: [{ userId: guest.id }] } } });
+    await prisma.message.create({ data: { groupId: group.id, senderId: alice.id, content: 'still here' } });
+    const lent = await make(guest, 'lent.txt', { content: 'shared' });
+    await prisma.fsPermission.create({ data: { nodeId: lent.id, userId: alice.id, level: 'EDITOR' } });
+    const aliceFiles = await prisma.fsNode.count({ where: { ownerId: alice.id } });
+    const second = await api(null, 'POST', '/api/auth/login', { email: wanted.email, password: wanted.password });
+    const otherDevice = { ...guest, token: tokenFrom(second) };
+    const watching = await connect(alice);
+
+    check('needs someone signed in', (await api(null, 'DELETE', '/api/auth/me', { password: wanted.password })).status === 401);
+    const noPassword = await api(guest, 'DELETE', '/api/auth/me', {});
+    const wrong = await api(guest, 'DELETE', '/api/auth/me', { password: 'not-it-at-all' });
+    check('needs the right password', noPassword.status === 400 && wrong.status === 400 && /password/i.test(wrong.json.error) && (await prisma.user.count({ where: { id: guest.id } })) === 1, `${noPassword.status} ${wrong.status}`);
+    const gone = await api(guest, 'DELETE', '/api/auth/me', { password: wanted.password });
+    check('deletes the account with its files', gone.status === 200 && (await prisma.user.count({ where: { id: guest.id } })) === 0 && (await prisma.fsNode.count({ where: { ownerId: guest.id } })) === 0, gone.text);
+    check('signs out every device', (await api(guest, 'GET', '/api/auth/me')).status === 401 && (await api(otherDevice, 'GET', '/api/auth/me')).status === 401);
+    check('and nobody can sign in to it', (await api(null, 'POST', '/api/auth/login', { email: wanted.email, password: wanted.password })).status === 401);
+    const groupNow = await prisma.groupChat.findUnique({ where: { id: group.id }, include: { members: true, messages: true } });
+    check('its groups go to another member, with their messages', groupNow?.ownerId === alice.id && groupNow.members.length === 1 && groupNow.messages.length === 1, JSON.stringify(groupNow));
+    check('a group with nobody left is deleted', (await prisma.groupChat.count({ where: { id: lonely.id } })) === 0);
+    const lost = await api(alice, 'GET', `/api/fs/${lent.id}`);
+    check('files it shared are gone for others', [403, 404].includes(lost.status), lost.status); // nobody learns whether it exists
+    check('who are told at once', await until(() => got(watching, 'fs:shares_changed').length > 0));
+    check('nobody else loses anything', (await prisma.fsNode.count({ where: { ownerId: alice.id } })) === aliceFiles);
+    await prisma.groupChat.deleteMany({ where: { id: group.id } });
+    const quitting = await startGuest();
+    check('a guest needs no password', (await api(quitting, 'DELETE', '/api/auth/me')).status === 200 && (await prisma.user.count({ where: { id: quitting.id } })) === 0);
+  }
+
   const leaving = await startGuest();
   const leftFile = await make(leaving, 'left.txt', { content: 'x' });
   await api(leaving, 'POST', '/api/auth/logout');
@@ -186,7 +231,7 @@ module.exports = async ({ BASE, RUN_ID, alice, bob, carol, users, prisma, redis,
   const { stdout } = await promisify(execFile)(process.execPath, [path.join(process.cwd(), 'node_modules/tsx/dist/cli.mjs'), '--conditions', 'react-server', path.join(__dirname, 'purge-guests.ts')]);
   check('the clean-up deletes them, and nobody else',
     (await prisma.user.count({ where: { id: late.id } })) === 0 && (await prisma.fsNode.count({ where: { ownerId: late.id } })) === 0 &&
-    (await prisma.user.count({ where: { id: { in: [alice.id, bob.id, guest.id] } } })) === 3, stdout.slice(-200));
+    (await prisma.user.count({ where: { id: { in: [alice.id, bob.id, carol.id] } } })) === 3, stdout.slice(-200));
 
   const [limitKey] = await redis.keys('rate_limit:auth:guest:*');
   await redis.set(limitKey, '10', 'KEEPTTL');

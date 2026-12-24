@@ -21,6 +21,8 @@ const Y = require('yjs');
 const Redis = require('ioredis');
 const { PrismaClient } = require('@prisma/client');
 const newerFeatures = require('./newer-features.cjs');
+const desktopAndDownloads = require('./desktop-and-downloads.cjs');
+const social = require('./social.cjs');
 
 const BASE = (process.env.E2E_BASE_URL || 'http://localhost:3000').replace(/\/$/, '');
 const ORIGIN = BASE;
@@ -134,6 +136,13 @@ async function clearAuthLimits(redis) {
   if (keys.length > 0) await redis.del(...keys);
 }
 
+/** Makes the cached session look old enough to be checked against the database again. */
+async function recheckDue(redis, token) {
+  const key = `session:${token}`;
+  const cached = JSON.parse(await redis.get(key));
+  await redis.set(key, JSON.stringify({ ...cached, checkedAt: 0 }), 'KEEPTTL');
+}
+
 async function getUser(role) {
   const name = `e2e_${RUN_ID}_${role}`;
   const email = `${name}@e2e.test`;
@@ -184,7 +193,7 @@ async function cleanup(prisma, redis, users) {
   const ids = users.map((u) => u.id);
   if (ids.length === 0) return;
   const sessions = await prisma.session.findMany({ where: { userId: { in: ids } }, select: { token: true } });
-  for (const s of sessions) await redis.del(`session:${s.token}`, `session_touch:${s.token}`, `session_check:${s.token}`);
+  for (const s of sessions) await redis.del(`session:${s.token}`);
   for (const id of ids) {
     for (const sessionId of await redis.smembers(`collab:user:${id}:sessions`)) {
       await redis.del(...['meta', 'updates', 'seeded', 'compacting'].map((k) => `collab:session:${sessionId}:${k}`));
@@ -417,14 +426,36 @@ async function cleanup(prisma, redis, users) {
     const grp = await api(alice, 'POST', '/api/social/groups', { name: 'e2e group', memberIds: [bob.id] });
     check('group created', grp.status === 201 || grp.status === 200, grp.text.slice(0, 200));
     const groupId = grp.json?.group?.id ?? grp.json?.data?.group?.id ?? grp.json?.id;
-    sb.emit('group:join', { groupId });
-    sc.emit('group:join', { groupId });
-    await sleep(400);
+    sc.emit('group:join', { groupId }); // older pages still send this
     const msg = await api(alice, 'POST', '/api/social/messages', { groupId, content: 'secret group message' });
     check('group message sent', msg.status === 201 || msg.status === 200, msg.text.slice(0, 200));
     await sleep(400);
     check('member bob receives the group message', got(sb, 'group:message_received').length >= 1);
     check('outsider carol does NOT receive it', got(sc, 'group:message_received').length === 0);
+    const addCarol = await api(alice, 'PATCH', '/api/social/groups', { groupId, action: 'ADD_MEMBER', memberId: carol.id });
+    check('only friends can be added to a group', addCarol.status === 403, addCarol.text.slice(0, 200));
+    const leaving = await api(alice, 'POST', '/api/social/groups', { name: 'e2e short', memberIds: [bob.id] });
+    const leftGroupId = leaving.json.group.id;
+    await api(alice, 'PATCH', '/api/social/groups', { groupId: leftGroupId, action: 'REMOVE_MEMBER', memberId: bob.id });
+    await api(alice, 'POST', '/api/social/messages', { groupId: leftGroupId, content: 'after bob left' });
+    await sleep(300);
+    check('a removed member gets no more messages', got(sb, 'group:message_received', (d) => d.message.groupId === leftGroupId).length === 0);
+    check('nor can they read the conversation', (await api(bob, 'GET', `/api/social/messages?groupId=${leftGroupId}`)).status === 403);
+
+    // More messages than one page: the newest come first, older ones on request
+    await prisma.message.createMany({
+      data: Array.from({ length: 60 }, (_, i) => ({ senderId: bob.id, receiverId: alice.id, content: `m${i}`, createdAt: new Date(Date.now() - (60 - i) * 1000) })),
+    });
+    const inbox = (await api(alice, 'GET', '/desktop')).text;
+    check('the desktop knows how many messages wait', /unread\\?":60/.test(inbox));
+    const page1 = (await api(alice, 'GET', `/api/social/messages?friendId=${bob.id}`)).json;
+    check('a long conversation opens at its newest messages', page1.messages.length === 50 && page1.messages.at(-1).content === 'm59' && page1.more === true, page1.messages?.at(-1)?.content);
+    const page2 = (await api(alice, 'GET', `/api/social/messages?friendId=${bob.id}&before=${page1.messages[0].id}`)).json;
+    check('older ones follow without gaps', page2.messages.at(-1).content === 'm9' && page2.messages.some((m) => m.content === 'm0'), page2.messages?.at(-1)?.content);
+    check('opening the conversation reads the messages', (await prisma.message.count({ where: { senderId: bob.id, receiverId: alice.id, isRead: false } })) === 0);
+    await prisma.message.create({ data: { senderId: bob.id, receiverId: alice.id, content: 'later' } });
+    const readNow = await api(alice, 'PATCH', '/api/social/messages', { readFrom: bob.id });
+    check('a message that arrives in the open conversation can be marked as read', readNow.status === 200 && (await prisma.message.count({ where: { receiverId: alice.id, isRead: false } })) === 0);
 
     // ── Calls ──
     console.log('\nCall signaling');
@@ -709,7 +740,10 @@ async function cleanup(prisma, redis, users) {
     check('guessing the current password is limited', limited > 0 && (await change(alice, 'guess', changed)).status === 400, limited);
     await clearAuthLimits(redis);
 
+    await social({ BASE, RUN_ID, alice, bob, carol, users, prisma, redis, api, tokenFrom, connect, got, check, sleep, u8, clearAuthLimits });
     await newerFeatures({ BASE, RUN_ID, alice, bob, carol, users, prisma, redis, api, tokenFrom, connect, got, check, sleep, u8, clearAuthLimits });
+
+    await desktopAndDownloads({ BASE, RUN_ID, alice, bob, carol, prisma, api, connect, got, check, sleep });
 
     // ── Deactivated users ──
     console.log('\nDeactivation');
@@ -717,7 +751,7 @@ async function cleanup(prisma, redis, users) {
     await prisma.user.update({ where: { id: carol.id }, data: { isActive: false } });
     const within = await api(carol, 'GET', '/api/social/collab');
     check('cached session trusted inside the 5-minute window', within.status === 200, within.status);
-    await redis.del(`session_check:${carol.token}`); // as if 5 minutes passed
+    await recheckDue(redis, carol.token); // as if 5 minutes passed
     const after = await api(carol, 'GET', '/api/social/collab');
     check('deactivated user is refused after the re-check', after.status === 401, after.status);
     check('their cached session was removed from Redis', (await redis.exists(`session:${carol.token}`)) === 0);
@@ -726,7 +760,7 @@ async function cleanup(prisma, redis, users) {
     check('deactivated user cannot open a new socket', !carolSock);
     if (carolSock) carolSock.disconnect();
     const aliceOk = await api(alice, 'GET', '/api/social/collab');
-    await redis.del(`session_check:${alice.token}`);
+    await recheckDue(redis, alice.token);
     const aliceRecheck = await api(alice, 'GET', '/api/social/collab');
     check('active users pass the re-check', aliceOk.status === 200 && aliceRecheck.status === 200, aliceRecheck.status);
     await prisma.user.update({ where: { id: carol.id }, data: { isActive: true } });

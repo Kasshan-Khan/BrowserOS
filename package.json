@@ -8,7 +8,7 @@
     "start": "cross-env NODE_ENV=production node --conditions react-server dist/server.js",
     "lint": "next lint",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test tests/ssrf.test.ts tests/origin.test.ts tests/collab.test.ts tests/validation.test.ts tests/window-store.test.ts tests/vfs-repair.test.ts tests/files.test.ts tests/email-config.test.ts tests/client-ip.test.ts tests/access.test.ts tests/trash.test.ts tests/device.test.ts tests/versions.test.ts tests/docs.test.ts tests/shell.test.ts tests/run.test.ts",
+    "test": "tsx --test tests/ssrf.test.ts tests/origin.test.ts tests/collab.test.ts tests/validation.test.ts tests/window-store.test.ts tests/vfs-repair.test.ts tests/files.test.ts tests/email-config.test.ts tests/client-ip.test.ts tests/access.test.ts tests/trash.test.ts tests/device.test.ts tests/versions.test.ts tests/docs.test.ts tests/shell.test.ts tests/run.test.ts tests/zip.test.ts tests/notes.test.ts tests/window-snap.test.ts tests/sheets.test.ts tests/calendar.test.ts tests/chart.test.ts tests/search.test.ts tests/markdown.test.ts tests/drawing.test.ts tests/safe-path.test.ts tests/browser-address.test.ts",
     "test:e2e": "node tests/e2e/run.cjs",
     "test:ui": "playwright test",
     "test:load": "node tests/load/run.cjs",

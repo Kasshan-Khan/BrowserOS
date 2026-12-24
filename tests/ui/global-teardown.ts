@@ -12,7 +12,7 @@ export default async function globalTeardown() {
     const ids = users.map((u) => u.id);
     if (ids.length === 0) return;
     const sessions = await prisma.session.findMany({ where: { userId: { in: ids } }, select: { token: true } });
-    for (const s of sessions) await redis.del(`session:${s.token}`, `session_touch:${s.token}`, `session_check:${s.token}`);
+    for (const s of sessions) await redis.del(`session:${s.token}`);
     for (const id of ids) {
       await redis.del(`user_sessions:${id}`, `collab:user:${id}:sessions`);
       await redis.srem('online_users', id);

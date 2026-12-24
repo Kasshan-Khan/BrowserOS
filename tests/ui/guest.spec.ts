@@ -10,7 +10,7 @@ async function tryIt(page: Page) {
 
 test('a guest tries the desktop and keeps it as an account', async ({ page }) => {
   await tryIt(page);
-  await expect(page.getByText('guess.py')).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Desktop files' }).getByText('guess.py')).toBeVisible();
   await expect(page.getByText('clock.html')).toBeVisible();
 
   // The welcome document is made on the server; the editor must understand it
@@ -40,7 +40,7 @@ test('a guest tries the desktop and keeps it as an account', async ({ page }) =>
   await expect(dialog).toBeHidden();
   await expect(page.getByRole('toolbar', { name: 'Taskbar' })).toBeVisible();
   await expect(page.getByRole('button', { name: /Keep my desktop/ })).toHaveCount(0);
-  await expect(page.getByText('guess.py')).toBeVisible();
+  await expect(page.getByRole('region', { name: 'Desktop files' }).getByText('guess.py')).toBeVisible();
 
   // It is a normal account now: sign in from somewhere else
   const elsewhere = await page.context().browser()!.newContext();

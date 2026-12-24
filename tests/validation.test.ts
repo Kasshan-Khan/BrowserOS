@@ -51,6 +51,7 @@ test('signup rules are unchanged', () => {
   const ok = signupSchema.parse({ email: 'A@B.CO', username: 'ab_c-1', displayName: '  Name  ', password: 'longenough' });
   assert.equal(ok.email, 'a@b.co');
   assert.equal(ok.displayName, 'Name');
+  assert.equal(signupSchema.safeParse({ email: 'a@b.co', username: 'abc', displayName: '   ', password: 'longenough' }).success, false);
   assert.equal(signupSchema.safeParse({ email: 'a@b.co', username: 'a b', displayName: 'x', password: 'longenough' }).success, false);
   assert.equal(signupSchema.safeParse({ email: 'a@b.co', username: 'abc', displayName: 'x', password: 'short' }).success, false);
 });

@@ -20,6 +20,7 @@ const { io } = require('socket.io-client');
 const Y = require('yjs');
 const Redis = require('ioredis');
 const { PrismaClient } = require('@prisma/client');
+const newerFeatures = require('./newer-features.cjs');
 
 const BASE = (process.env.E2E_BASE_URL || 'http://localhost:3000').replace(/\/$/, '');
 const ORIGIN = BASE;
@@ -707,6 +708,8 @@ async function cleanup(prisma, redis, users) {
     for (let i = 0; i < 12 && !limited; i++) if ((await change(bob, 'guess', changed)).status === 429) limited = i + 1;
     check('guessing the current password is limited', limited > 0 && (await change(alice, 'guess', changed)).status === 400, limited);
     await clearAuthLimits(redis);
+
+    await newerFeatures({ BASE, RUN_ID, alice, bob, carol, users, prisma, redis, api, tokenFrom, connect, got, check, sleep, u8, clearAuthLimits });
 
     // ── Deactivated users ──
     console.log('\nDeactivation');

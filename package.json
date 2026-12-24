@@ -8,7 +8,7 @@
     "start": "cross-env NODE_ENV=production tsx --conditions react-server server.ts",
     "lint": "next lint",
     "typecheck": "tsc --noEmit",
-    "test": "tsx --test tests/ssrf.test.ts tests/origin.test.ts tests/collab.test.ts tests/validation.test.ts tests/window-store.test.ts tests/vfs-repair.test.ts tests/files.test.ts tests/email-config.test.ts tests/client-ip.test.ts tests/access.test.ts tests/trash.test.ts tests/device.test.ts",
+    "test": "tsx --test tests/ssrf.test.ts tests/origin.test.ts tests/collab.test.ts tests/validation.test.ts tests/window-store.test.ts tests/vfs-repair.test.ts tests/files.test.ts tests/email-config.test.ts tests/client-ip.test.ts tests/access.test.ts tests/trash.test.ts tests/device.test.ts tests/versions.test.ts tests/docs.test.ts tests/shell.test.ts tests/run.test.ts",
     "test:e2e": "node tests/e2e/run.cjs",
     "test:ui": "playwright test",
     "test:load": "node tests/load/run.cjs",
@@ -110,6 +110,7 @@
     "brace-expansion@<1.1.22": "1.1.22"
   },
   "devDependencies": {
-    "@playwright/test": "^1.66.0"
+    "@playwright/test": "^1.66.0",
+    "pyodide": "^314.0.8"
   }
 }

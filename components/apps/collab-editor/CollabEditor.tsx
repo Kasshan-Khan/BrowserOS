@@ -2,9 +2,11 @@
 
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import {
-  Share2, Save, Users, Circle, Code, FileText, X, UserPlus,
+  Share2, Users, Circle, Code, X, UserPlus,
 } from 'lucide-react';
 import { useSocket } from '@/hooks/useSocket';
+import { showToast } from '@/components/ui/Toast';
+import { loadFriends, type Person } from '@/lib/client/friends';
 import { LineNumbers, countLines, moveNumbers } from '@/components/files/LineNumbers';
 import { useAuthStore } from '@/store/auth.store';
 import type { AppWindowProps } from '@/registry/app-registry';
@@ -70,7 +72,7 @@ export default function CollabEditor({ instanceId, appState, onStateChange, onCl
   const [remoteCursors, setRemoteCursors] = useState<RemoteCursor[]>([]);
   const [participants, setParticipants] = useState<string[]>([]);
   const [showShareModal, setShowShareModal] = useState(false);
-  const [friends, setFriends] = useState<Array<{ id: string; username: string; displayName: string }>>([]);
+  const [friends, setFriends] = useState<Person[]>([]);
 
   // Typing into a file that is not there yet would replace what is in it
   const [loaded, setLoaded] = useState(!fileId);
@@ -216,20 +218,10 @@ export default function CollabEditor({ instanceId, appState, onStateChange, onCl
         setRemoteCursors((prev) => prev.filter((c) => c.userId !== userId));
       };
 
-      const onInvite = ({ sessionId: newSessionId, fileId: fId, fileName: fName }: {
-        sessionId: string; fileId: string; fileName: string; fromDisplayName: string;
-      }) => {
-        // Auto-join if we receive an invite while editor is open
-        setSession({ sessionId: newSessionId, fileId: fId, fileName: fName });
-        setFileId(fId);
-        setFileName(fName);
-      };
-
       socket.on('collab:update', onRemoteUpdate);
       socket.on('collab:cursor_move', onCursorMove);
       socket.on('collab:join', onJoin);
       socket.on('collab:leave', onLeave);
-      socket.on('collab:invite', onInvite);
 
       return () => {
         disposed = true;
@@ -239,7 +231,6 @@ export default function CollabEditor({ instanceId, appState, onStateChange, onCl
         socket.off('collab:cursor_move', onCursorMove);
         socket.off('collab:join', onJoin);
         socket.off('collab:leave', onLeave);
-        socket.off('collab:invite', onInvite);
         doc.off('update', onDocUpdate);
         doc.destroy();
         ydocRef.current = null;
@@ -354,7 +345,7 @@ export default function CollabEditor({ instanceId, appState, onStateChange, onCl
 
   const handleSaveAs = async () => {
     const name = prompt('File name:', fileName);
-    if (!name) return;
+    if (!name) return false;
     setIsSaving(true);
     try {
       const res = await fetch('/api/fs', {
@@ -372,19 +363,25 @@ export default function CollabEditor({ instanceId, appState, onStateChange, onCl
         onStateChange({ ...rest, fileId: data.node.id, fileName: data.node.name });
         setSaveMsg('Saved');
         setTimeout(() => setSaveMsg(''), 2000);
+        return true;
       }
+      showToast({ type: 'error', message: (await res.json().catch(() => null))?.error ?? 'The file could not be saved' });
     } catch {
-      setSaveMsg('Save failed');
+      showToast({ type: 'error', message: 'The file could not be saved. Check your connection' });
     } finally {
       setIsSaving(false);
     }
+    return false;
+  };
+
+  // Only a saved file can be edited together
+  const openShare = async () => {
+    if (!fileId && !(await handleSaveAs())) return;
+    fetchFriends();
+    setShowShareModal(true);
   };
 
   const startCollab = async (inviteeId: string) => {
-    if (!fileId) {
-      alert('Save the file first before sharing.');
-      return;
-    }
     try {
       const res = await fetch('/api/social/collab', {
         method: 'POST',
@@ -396,25 +393,15 @@ export default function CollabEditor({ instanceId, appState, onStateChange, onCl
         setSession(data);
         onStateChange({ ...appState, collabSession: data });
         setShowShareModal(false);
+      } else {
+        showToast({ type: 'error', message: (await res.json().catch(() => null))?.error ?? 'The invitation could not be sent' });
       }
-    } catch { /* */ }
+    } catch {
+      showToast({ type: 'error', message: 'The invitation could not be sent. Check your connection' });
+    }
   };
 
-  const fetchFriends = async () => {
-    try {
-      const res = await fetch('/api/social/friends');
-      if (res.ok) {
-        const data = await res.json();
-        const accepted = data.friendships
-          .filter((f: any) => f.status === 'ACCEPTED')
-          .map((f: any) => {
-            const other = f.userId === currentUser?.id ? f.friend : f.user;
-            return { id: other.id, username: other.username, displayName: other.displayName };
-          });
-        setFriends(accepted);
-      }
-    } catch { /* */ }
-  };
+  const fetchFriends = () => void loadFriends().then(setFriends).catch(() => {});
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if ((e.ctrlKey || e.metaKey) && e.key === 's') {
@@ -457,7 +444,7 @@ export default function CollabEditor({ instanceId, appState, onStateChange, onCl
 
         {/* Share button */}
         <button
-          onClick={() => { fetchFriends(); setShowShareModal(true); }}
+          onClick={openShare}
           className="flex items-center gap-1 px-2 py-1 rounded text-[11px] font-medium hover:bg-white/10 transition-colors"
           style={{ color: session ? '#8b5cf6' : '#94a3b8' }}
           title="Share & collaborate"
@@ -539,7 +526,7 @@ export default function CollabEditor({ instanceId, appState, onStateChange, onCl
                 <UserPlus size={14} className="text-violet-400" />
                 Share with a friend
               </h3>
-              <button onClick={() => setShowShareModal(false)} className="p-1 hover:bg-white/10 rounded">
+              <button onClick={() => setShowShareModal(false)} aria-label="Close" className="p-1 hover:bg-white/10 rounded">
                 <X size={14} />
               </button>
             </div>

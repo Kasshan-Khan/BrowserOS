@@ -38,6 +38,19 @@ interface WindowStore {
 }
 
 const BASE_Z = 100;
+const TASKBAR_HEIGHT = 48;
+
+/** Moves a new window up and left, and makes it smaller if needed, so that all of it can be seen. */
+function fitToScreen<T extends { x: number; y: number; width: number; height: number }>(w: T): T {
+  if (typeof window === 'undefined') return w;
+  const width = Math.min(w.width, Math.max(320, window.innerWidth - 16));
+  const height = Math.min(w.height, Math.max(240, window.innerHeight - TASKBAR_HEIGHT - 16));
+  return {
+    ...w, width, height,
+    x: Math.max(8, Math.min(w.x, window.innerWidth - width - 8)),
+    y: Math.max(8, Math.min(w.y, window.innerHeight - TASKBAR_HEIGHT - height - 8)),
+  };
+}
 
 /** Identifies the document a window shows, or null for a plain app window. */
 function documentKey(w: { appState?: Record<string, unknown> }): string | null {
@@ -84,7 +97,7 @@ export const useWindowStore = create<WindowStore>()(
         const newZ = maxZIndex + 1;
         set((state) => {
           state.maxZIndex = newZ;
-          state.windows.push({ ...windowDef, zIndex: newZ });
+          state.windows.push({ ...fitToScreen(windowDef), zIndex: newZ });
         });
       },
 

@@ -209,10 +209,10 @@ html, body {
   gap: 12px;
 }
 @media (max-width: 767px) {
-  .taskbar {
-    overflow-x: auto;
-    scrollbar-width: none;
-  }
+  .taskbar { padding: 0 8px; }
+  .taskbar > * { flex-shrink: 0; }
+  .taskbar > .taskbar-apps { flex-shrink: 1; scrollbar-width: none; }
+  .taskbar-apps > * { flex-shrink: 0; }
 }
 
 /* ─── Documents app ───────────────────────────────────────────────────────── */

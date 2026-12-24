@@ -4,9 +4,11 @@ import { useState, useEffect } from 'react';
 import { format } from 'date-fns';
 
 export function Clock() {
-  const [now, setNow] = useState(new Date());
+  // Set in the browser: the server's time zone and minute can differ
+  const [now, setNow] = useState<Date | null>(null);
 
   useEffect(() => {
+    setNow(new Date());
     const interval = setInterval(() => setNow(new Date()), 1000);
     return () => clearInterval(interval);
   }, []);
@@ -17,10 +19,10 @@ export function Clock() {
       style={{ color: '#cdd6f4', minWidth: 72 }}
     >
       <span className="text-sm font-medium tabular-nums">
-        {format(now, 'h:mm a')}
+        {now && format(now, 'h:mm a')}
       </span>
       <span className="text-xs" style={{ color: '#6c7086' }}>
-        {format(now, 'MMM d')}
+        {now && format(now, 'MMM d')}
       </span>
     </div>
   );

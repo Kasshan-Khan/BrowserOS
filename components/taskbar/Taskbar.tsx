@@ -97,6 +97,8 @@ export function Taskbar() {
 
       <div style={{ width: 1, height: 24, background: 'rgba(255,255,255,0.1)', margin: '0 4px' }} />
 
+      {/* On phones the apps scroll sideways, so that the tray always stays in reach */}
+      <div className={isMobile ? 'flex-1 min-w-0 flex items-center gap-1 overflow-x-auto taskbar-apps' : 'contents'}>
       {/* Pinned apps */}
       {taskbarApps.map((appId) => {
         const app = appRegistry.get(appId);
@@ -143,7 +145,8 @@ export function Taskbar() {
           );
         })}
 
-      <div className="flex-1" />
+      </div>
+      {!isMobile && <div className="flex-1" />}
 
       <GuestBadge />
 

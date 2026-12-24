@@ -11,9 +11,15 @@ export interface AuditLogEntry {
 }
 
 // ─── Write an audit log entry ─────────────────────────────────────────────────
-// Fire-and-forget: never let audit failures affect user-facing operations
+// Never lets audit failures affect user-facing operations
 
-export async function audit(entry: AuditLogEntry): Promise<void> {
+/** Writes in the background: nobody has to wait for the log. */
+export function audit(entry: AuditLogEntry): void {
+  void writeAudit(entry);
+}
+
+/** For when the entry must be there before going on. */
+export async function writeAudit(entry: AuditLogEntry): Promise<void> {
   try {
     await prisma.auditLog.create({
       data: {

@@ -20,7 +20,7 @@ export async function POST(request: NextRequest) {
     await clearSessionCookie();
 
     if (session) {
-      await audit({
+      audit({
         userId: session.userId,
         action: 'AUTH_LOGOUT',
         ipAddress: getClientIp(request),

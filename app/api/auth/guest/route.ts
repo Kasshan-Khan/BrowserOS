@@ -14,7 +14,7 @@ export async function POST(request: NextRequest) {
 
     const user = await createGuest(ip);
     await setSessionCookie(await createSession(user, { ip, userAgent }));
-    await audit({ userId: user.id, action: 'AUTH_SIGNUP', metadata: { guest: true }, ipAddress: ip, userAgent });
+    audit({ userId: user.id, action: 'AUTH_SIGNUP', metadata: { guest: true }, ipAddress: ip, userAgent });
 
     const { id, email, username, displayName, role, avatarUrl, guestUntil } = user;
     return ok({ user: { id, email, username, displayName, role, avatarUrl, guestUntil } }, 201);

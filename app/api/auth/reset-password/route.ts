@@ -56,7 +56,7 @@ export async function POST(request: NextRequest) {
       // Invalidate all sessions (security)
       await destroyAllSessions(resetToken.userId);
 
-      await audit({
+      audit({
         userId: resetToken.userId,
         action: 'AUTH_PASSWORD_RESET_COMPLETE',
         ipAddress: ip,
@@ -106,7 +106,7 @@ export async function POST(request: NextRequest) {
           console.warn('[Password Reset] BREVO_API_KEY is not set: reset email not sent');
         }
 
-        await audit({
+        audit({
           userId: user.id,
           action: 'AUTH_PASSWORD_RESET_REQUEST',
           ipAddress: ip,

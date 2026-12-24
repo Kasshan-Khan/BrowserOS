@@ -5,12 +5,13 @@ import type { User } from '@prisma/client';
 import type { SessionPayload } from '@/types/auth';
 
 // Push the DB expiry forward at most once per hour per session.
-const DB_TOUCH_INTERVAL_SECONDS = 3600;
+const DB_TOUCH_INTERVAL_MS = 3600_000;
 // Re-check a cached session against the database at most this often, so a
 // deactivated user or a deleted session stops working within this time.
-export const SESSION_RECHECK_SECONDS = 300;
+const SESSION_RECHECK_MS = 300_000;
 
-export type SessionUser = Pick<User, 'id' | 'email' | 'username' | 'displayName' | 'role' | 'avatarUrl' | 'guestUntil'>;
+const SESSION_USER = { id: true, email: true, username: true, displayName: true, role: true, avatarUrl: true, guestUntil: true } as const;
+export type SessionUser = Pick<User, keyof typeof SESSION_USER>;
 
 export const sessionPayload = (user: SessionUser, sessionId: string): SessionPayload => ({
   userId: user.id,
@@ -25,11 +26,50 @@ export const sessionPayload = (user: SessionUser, sessionId: string): SessionPay
 
 const guestIsOver = (guestUntil: string | Date | null | undefined) => !!guestUntil && new Date(guestUntil) < new Date();
 
-/** Everything Redis keeps about one session. */
-export const sessionCacheKeys = (token: string) => [RedisKeys.session(token), touchKey(token), checkKey(token)];
+/**
+ * What Redis keeps about a session. The two times are part of it, so that a
+ * normal request needs one Redis command: every API call goes through here.
+ */
+interface CachedSession {
+  payload: SessionPayload;
+  /** When the database last confirmed the session (ms) */
+  checkedAt: number;
+  /** When the expiry in the database was last moved forward (ms) */
+  touchedAt: number;
+}
 
-const touchKey = (token: string) => `session_touch:${token}`;
-const checkKey = (token: string) => `session_check:${token}`;
+function parseCached(raw: string): CachedSession {
+  const { checkedAt = 0, touchedAt = 0, ...payload } = JSON.parse(raw);
+  return { payload, checkedAt, touchedAt };
+}
+
+const serialize = ({ payload, checkedAt, touchedAt }: CachedSession) => JSON.stringify({ ...payload, checkedAt, touchedAt });
+
+/** Remembers a session that was just created or read from the database. */
+export async function cacheSession(token: string, payload: SessionPayload): Promise<void> {
+  const now = Date.now();
+  await redis
+    .pipeline()
+    .setex(RedisKeys.session(token), TTL.SESSION, serialize({ payload, checkedAt: now, touchedAt: now }))
+    .sadd(RedisKeys.sessionsByUser(payload.userId), token)
+    .expire(RedisKeys.sessionsByUser(payload.userId), TTL.SESSION)
+    .exec();
+}
+
+/** After the user's details changed: puts them in the sessions Redis keeps, on every device. */
+export async function updateCachedSessions(user: SessionUser): Promise<void> {
+  const tokens = await redis.smembers(RedisKeys.sessionsByUser(user.id));
+  if (tokens.length === 0) return;
+  const found = await redis.mget(tokens.map(RedisKeys.session));
+  const pipeline = redis.pipeline();
+  tokens.forEach((token, i) => {
+    if (!found[i]) return;
+    const cached = parseCached(found[i]);
+    // XX: not if it ended in the meantime
+    pipeline.set(RedisKeys.session(token), serialize({ ...cached, payload: sessionPayload(user, cached.payload.sessionId) }), 'EX', TTL.SESSION, 'XX');
+  });
+  await pipeline.exec();
+}
 
 /**
  * Resolve a session token to its payload, without touching cookies, so it can
@@ -42,13 +82,11 @@ const checkKey = (token: string) => `session_check:${token}`;
 export async function resolveSessionToken(token: string): Promise<SessionPayload | null> {
   if (!token) return null;
 
-  const cached = await redis.get(RedisKeys.session(token));
-  if (cached) {
-    const payload = JSON.parse(cached) as SessionPayload;
-    if (guestIsOver(payload.guestUntil) || !(await isStillValidInDb(token, payload))) return null;
-    await redis.expire(RedisKeys.session(token), TTL.SESSION);
-    await touchDbSession(token, payload);
-    return payload;
+  const raw = await redis.getex(RedisKeys.session(token), 'EX', TTL.SESSION);
+  if (raw) {
+    const cached = parseCached(raw);
+    if (guestIsOver(cached.payload.guestUntil) || !(await refreshIfDue(token, cached, true))) return null;
+    return cached.payload;
   }
 
   const session = await prisma.session.findUnique({
@@ -61,10 +99,8 @@ export async function resolveSessionToken(token: string): Promise<SessionPayload
   }
 
   const payload = sessionPayload(session.user, session.id);
-
-  await redis.setex(RedisKeys.session(token), TTL.SESSION, JSON.stringify(payload));
-  await redis.sadd(RedisKeys.sessionsByUser(payload.userId), token);
-  await touchDbSession(token, payload);
+  await cacheSession(token, payload);
+  await touchDbSession(token);
 
   return payload;
 }
@@ -75,55 +111,59 @@ export async function resolveSessionToken(token: string): Promise<SessionPayload
  */
 export async function isSessionTokenValid(token: string): Promise<boolean> {
   if (!token) return false;
-  const cached = await redis.get(RedisKeys.session(token));
-  if (!cached) return false;
-  const payload = JSON.parse(cached) as SessionPayload;
-  return !guestIsOver(payload.guestUntil) && isStillValidInDb(token, payload);
+  const raw = await redis.get(RedisKeys.session(token));
+  if (!raw) return false;
+  const cached = parseCached(raw);
+  return !guestIsOver(cached.payload.guestUntil) && refreshIfDue(token, cached, false);
 }
 
 /**
- * The Redis copy of a session is trusted for SESSION_RECHECK_SECONDS; after
- * that the database is asked whether the session still exists and the user
- * is still active. If not, the cached session is removed.
+ * The Redis copy of a session is trusted for SESSION_RECHECK_MS; after that the
+ * database is asked whether the session still exists and the user is still
+ * active. If not, the cached session is removed and the result is false.
  */
-async function isStillValidInDb(token: string, payload: SessionPayload): Promise<boolean> {
-  const due = await redis.set(checkKey(token), '1', 'EX', SESSION_RECHECK_SECONDS, 'NX');
-  if (due !== 'OK') return true;
+async function refreshIfDue(token: string, cached: CachedSession, touch: boolean): Promise<boolean> {
+  const now = Date.now();
+  if (now - cached.checkedAt < SESSION_RECHECK_MS) return true;
 
-  let valid: boolean;
+  let user: SessionUser | null;
   try {
     const row = await prisma.session.findUnique({
       where: { token },
-      select: { user: { select: { isActive: true } } },
+      select: { user: { select: { ...SESSION_USER, isActive: true } } },
     });
-    valid = !!row && row.user.isActive;
+    user = row?.user.isActive ? row.user : null;
   } catch (err) {
     // Database unreachable: keep the user signed in and check again next time
     console.error('[Session] Could not re-check session:', err);
-    await redis.del(checkKey(token));
     return true;
   }
 
-  if (!valid) {
+  if (!user) {
     await redis
-      .multi()
-      .del(RedisKeys.session(token), touchKey(token))
-      .srem(RedisKeys.sessionsByUser(payload.userId), token)
+      .pipeline()
+      .del(RedisKeys.session(token))
+      .srem(RedisKeys.sessionsByUser(cached.payload.userId), token)
       .exec();
+    return false;
   }
-  return valid;
+
+  const touchDue = touch && now - cached.touchedAt >= DB_TOUCH_INTERVAL_MS;
+  if (touchDue) await touchDbSession(token);
+  // XX: only if it is still there, so a device that was signed out a moment ago
+  // does not come back
+  const next = serialize({ payload: sessionPayload(user, cached.payload.sessionId), checkedAt: now, touchedAt: touchDue ? now : cached.touchedAt });
+  await redis.set(RedisKeys.session(token), next, 'EX', TTL.SESSION, 'XX');
+  if (touchDue) await redis.expire(RedisKeys.sessionsByUser(cached.payload.userId), TTL.SESSION);
+  return true;
 }
 
-async function touchDbSession(token: string, payload: SessionPayload): Promise<void> {
+async function touchDbSession(token: string): Promise<void> {
   try {
-    const acquired = await redis.set(touchKey(token), '1', 'EX', DB_TOUCH_INTERVAL_SECONDS, 'NX');
-    if (acquired !== 'OK') return;
-
     await prisma.session.updateMany({
       where: { token },
       data: { expiresAt: new Date(Date.now() + TTL.SESSION * 1000), lastSeenAt: new Date() },
     });
-    await redis.expire(RedisKeys.sessionsByUser(payload.userId), TTL.SESSION);
   } catch (err) {
     // Never fail a request because the expiry could not be extended
     console.error('[Session] Failed to extend session expiry:', err);

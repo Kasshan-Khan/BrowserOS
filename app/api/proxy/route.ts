@@ -11,7 +11,7 @@ const MAX_HTML_BYTES = 10 * 1024 * 1024; // 10 MB
 
 // Proxied pages run in an opaque origin: their scripts can never act as this
 // app (no access to our cookies, storage or same-origin API calls).
-// Must match the /api/proxy header in next.config.ts.
+// Must match the /api/proxy header in next.config.mjs.
 const PROXY_CSP =
   "sandbox allow-scripts allow-forms allow-popups; default-src * 'unsafe-inline' 'unsafe-eval' data: blob:; frame-ancestors 'self'";
 

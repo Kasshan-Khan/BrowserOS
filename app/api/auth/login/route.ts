@@ -34,7 +34,7 @@ export async function POST(request: NextRequest) {
       : await verifyPassword(DUMMY_HASH, input.password).then(() => false);
 
     if (!user || !isValid) {
-      await audit({
+      audit({
         action: 'AUTH_LOGIN',
         metadata: { email: input.email, success: false },
         ipAddress: ip,
@@ -55,7 +55,7 @@ export async function POST(request: NextRequest) {
 
     await setSessionCookie(token);
 
-    await audit({
+    audit({
       userId: user.id,
       action: 'AUTH_LOGIN',
       metadata: { success: true },

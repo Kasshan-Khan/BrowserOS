@@ -1,7 +1,6 @@
 import 'server-only';
 import { prisma } from '@/lib/db';
 import { redis, RedisKeys } from '@/lib/redis';
-import { sessionCacheKeys } from '@/lib/auth/session-store';
 import { endSocketSessions } from '@/lib/socket/server';
 
 // Signing devices out. Apart from session.ts because server.ts also needs it
@@ -14,7 +13,7 @@ export async function destroyAllSessions(userId: string): Promise<void> {
   await endSessions(userId, {});
   // Also drop cached sessions the database no longer knows
   const tokens = await redis.smembers(RedisKeys.sessionsByUser(userId));
-  await redis.del(RedisKeys.sessionsByUser(userId), ...tokens.flatMap(sessionCacheKeys));
+  await redis.del(RedisKeys.sessionsByUser(userId), ...tokens.map(RedisKeys.session));
 }
 
 // ─── Sign out other devices ───────────────────────────────────────────────────
@@ -40,7 +39,7 @@ async function endSessions(userId: string, which: { id?: string | { not: string 
   await prisma.session.deleteMany({ where: { id: { in: sessions.map((s) => s.id) } } });
 
   const tokens = sessions.map((s) => s.token);
-  await redis.del(...tokens.flatMap(sessionCacheKeys));
+  await redis.del(...tokens.map(RedisKeys.session));
   await redis.srem(RedisKeys.sessionsByUser(userId), ...tokens);
   endSocketSessions(sessions.map((s) => s.id));
   return sessions.length;

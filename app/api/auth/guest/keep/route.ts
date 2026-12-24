@@ -22,7 +22,7 @@ export async function POST(request: NextRequest) {
     if (taken) return badRequest(taken);
     if (!(await keepGuest(session.userId, input))) return unauthorized('Your guest desktop has ended');
 
-    await audit({
+    audit({
       userId: session.userId,
       action: 'AUTH_SIGNUP',
       metadata: { fromGuest: true },

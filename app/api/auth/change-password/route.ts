@@ -39,7 +39,7 @@ export async function POST(request: NextRequest) {
     ]);
     const ended = await destroyOtherSessions(session.userId, session.sessionId);
 
-    await audit({
+    audit({
       userId: session.userId,
       action: 'AUTH_PASSWORD_CHANGE',
       metadata: { otherDevicesSignedOut: ended },

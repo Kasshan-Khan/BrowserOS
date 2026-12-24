@@ -79,6 +79,6 @@ export const useDesktopStore = create<DesktopState>()(
       setLayout: (wallpaper, icons, taskbarApps) =>
         set({ wallpaper, icons, taskbarApps }),
     }),
-    { name: 'desktop-store' }
+    { name: 'desktop-store', enabled: process.env.NODE_ENV === 'development' }
   )
 );

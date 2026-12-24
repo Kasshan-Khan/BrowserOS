@@ -1,11 +1,12 @@
 import 'server-only';
+import { cache } from 'react';
 import { cookies } from 'next/headers';
 import { redis, RedisKeys, TTL } from '@/lib/redis';
 import { prisma } from '@/lib/db';
 import { randomBytes } from 'crypto';
 import type { SessionPayload } from '@/types/auth';
 import { SESSION_COOKIE } from '@/lib/auth/constants';
-import { resolveSessionToken, sessionPayload, type SessionUser } from '@/lib/auth/session-store';
+import { cacheSession, resolveSessionToken, sessionPayload, type SessionUser } from '@/lib/auth/session-store';
 
 export { type SessionPayload } from '@/types/auth';
 export { SESSION_COOKIE } from '@/lib/auth/constants';
@@ -34,23 +35,16 @@ export async function createSession(
 
   const payload = sessionPayload(user, session.id);
 
-  // Cache in Redis for fast lookup
-  await redis.setex(
-    RedisKeys.session(token),
-    TTL.SESSION,
-    JSON.stringify(payload)
-  );
-
-  // Track session IDs per user for "logout all devices"
-  await redis.sadd(RedisKeys.sessionsByUser(user.id), token);
-  await redis.expire(RedisKeys.sessionsByUser(user.id), TTL.SESSION);
+  // Cache in Redis for fast lookup, and keep track of the user's sessions
+  await cacheSession(token, payload);
 
   return token;
 }
 
 // ─── Get current session from request ────────────────────────────────────────
 
-export async function getSession(): Promise<SessionPayload | null> {
+// The layout and the page both ask: within one page render it is looked up once
+export const getSession = cache(async (): Promise<SessionPayload | null> => {
   const cookieStore = await cookies();
   const token = cookieStore.get(SESSION_COOKIE)?.value;
 
@@ -58,7 +52,7 @@ export async function getSession(): Promise<SessionPayload | null> {
 
   // Redis fast path, DB fallback, sliding expiry (see session-store.ts)
   return resolveSessionToken(token);
-}
+});
 
 // ─── Get the raw session token from the request cookie ───────────────────────
 

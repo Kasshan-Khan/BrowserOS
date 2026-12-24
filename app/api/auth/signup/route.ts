@@ -52,7 +52,7 @@ export async function POST(request: NextRequest) {
     await setSessionCookie(token);
 
     // Audit
-    await audit({
+    audit({
       userId: user.id,
       action: 'AUTH_SIGNUP',
       ipAddress: ip,

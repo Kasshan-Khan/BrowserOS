@@ -120,6 +120,6 @@ export const useFsStore = create<FsState>()(
           });
       },
     })),
-    { name: 'fs-store' }
+    { name: 'fs-store', enabled: process.env.NODE_ENV === 'development' }
   )
 );

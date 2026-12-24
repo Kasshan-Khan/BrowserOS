@@ -30,6 +30,6 @@ export const useAuthStore = create<AuthState>()(
       logout: () =>
         set({ user: null, isAuthenticated: false, isLoading: false }),
     }),
-    { name: 'auth-store' }
+    { name: 'auth-store', enabled: process.env.NODE_ENV === 'development' }
   )
 );

@@ -39,7 +39,7 @@ export async function DELETE(request: NextRequest) {
   try {
     const ended = await destroyOtherSessions(session.userId, session.sessionId);
 
-    await audit({
+    audit({
       userId: session.userId,
       action: 'AUTH_LOGOUT',
       metadata: { otherDevices: true, ended },

@@ -15,7 +15,7 @@ export async function DELETE(request: NextRequest, { params }: Params) {
     if (sessionId === session.sessionId) return badRequest('Use Sign out for this device');
     if (!(await destroySessionById(session.userId, sessionId))) return notFound('That device is already signed out');
 
-    await audit({
+    audit({
       userId: session.userId,
       action: 'AUTH_LOGOUT',
       resource: `session:${sessionId}`,

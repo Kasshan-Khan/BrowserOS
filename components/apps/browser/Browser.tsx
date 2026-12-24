@@ -2,6 +2,9 @@
 
 import { useState, FormEvent, useRef, useEffect } from 'react';
 import type { AppWindowProps } from '@/registry/app-registry';
+import { finalAddress, toAddress } from '@/lib/browser-address';
+import { useAuthStore } from '@/store/auth.store';
+import { guestRefusal } from '@/lib/auth/guest';
 
 export default function Browser({ instanceId, appState, onStateChange }: AppWindowProps) {
   const [inputUrl, setInputUrl] = useState<string>((appState.url as string) || 'https://en.wikipedia.org');
@@ -10,6 +13,7 @@ export default function Browser({ instanceId, appState, onStateChange }: AppWind
   const [historyIndex, setHistoryIndex] = useState<number>(0);
   const [isLoading, setIsLoading] = useState(false);
   const iframeRef = useRef<HTMLIFrameElement>(null);
+  const user = useAuthStore((s) => s.user);
 
   // Sync state with appState to persist URL
   useEffect(() => {
@@ -22,15 +26,8 @@ export default function Browser({ instanceId, appState, onStateChange }: AppWind
       // Only accept messages from this window's own iframe
       if (!iframeRef.current || e.source !== iframeRef.current.contentWindow) return;
       if (e.data?.type === 'BROWSER_NAVIGATE' && typeof e.data.url === 'string') {
-        const newUrl: string = e.data.url;
-        if (!/^https?:\/\//i.test(newUrl)) return;
-        setIsLoading(true);
-        const newHistory = history.slice(0, historyIndex + 1);
-        newHistory.push(newUrl);
-        setHistory(newHistory);
-        setHistoryIndex(newHistory.length - 1);
-        setCurrentUrl(newUrl);
-        setInputUrl(newUrl);
+        const newUrl = finalAddress(e.data.url);
+        if (newUrl) navigate(newUrl);
       }
     };
     window.addEventListener('message', handleMessage);
@@ -38,24 +35,19 @@ export default function Browser({ instanceId, appState, onStateChange }: AppWind
   }, [history, historyIndex]);
 
   function navigate(url: string) {
-    let finalUrl = url.trim();
-    if (!finalUrl.startsWith('http://') && !finalUrl.startsWith('https://')) {
-      finalUrl = `https://${finalUrl}`;
-    }
-    
-    const newHistory = history.slice(0, historyIndex + 1);
-    newHistory.push(finalUrl);
+    setInputUrl(url);
+    if (url === currentUrl) return reload();
+    const newHistory = [...history.slice(0, historyIndex + 1), url];
     setHistory(newHistory);
     setHistoryIndex(newHistory.length - 1);
-    
-    setCurrentUrl(finalUrl);
-    setInputUrl(finalUrl);
+    setCurrentUrl(url);
     setIsLoading(true);
   }
 
   function handleSubmit(e: FormEvent) {
     e.preventDefault();
-    if (inputUrl) navigate(inputUrl);
+    const address = toAddress(inputUrl);
+    if (address) navigate(address);
   }
 
   function goBack() {
@@ -90,6 +82,16 @@ export default function Browser({ instanceId, appState, onStateChange }: AppWind
     }
   }
 
+  // Guests get the reason instead of an empty page
+  const refusal = guestRefusal(user, 'Websites');
+  if (refusal) {
+    return (
+      <div className="flex h-full items-center justify-center p-6 text-center text-sm leading-relaxed" style={{ background: '#1e1e2e', color: '#cdd6f4' }}>
+        <p className="max-w-sm">{refusal}</p>
+      </div>
+    );
+  }
+
   return (
     <div className="flex flex-col h-full bg-white text-black" style={{ background: '#1e1e2e', color: '#cdd6f4' }}>
       {/* Address Bar */}
@@ -103,17 +105,20 @@ export default function Browser({ instanceId, appState, onStateChange }: AppWind
             disabled={historyIndex <= 0}
             className="px-2 py-1 rounded text-sm disabled:opacity-30 hover:bg-white/10"
             title="Back"
+            aria-label="Back"
           >←</button>
           <button 
             onClick={goForward} 
             disabled={historyIndex >= history.length - 1}
             className="px-2 py-1 rounded text-sm disabled:opacity-30 hover:bg-white/10"
             title="Forward"
+            aria-label="Forward"
           >→</button>
           <button 
             onClick={reload} 
             className="px-2 py-1 rounded text-sm hover:bg-white/10"
             title="Reload"
+            aria-label="Reload"
           >↻</button>
         </div>
 
@@ -125,6 +130,8 @@ export default function Browser({ instanceId, appState, onStateChange }: AppWind
               onChange={(e) => setInputUrl(e.target.value)}
               className="w-full bg-transparent px-3 py-1 text-sm outline-none rounded-full"
               style={{ background: 'rgba(255,255,255,0.05)', color: '#cdd6f4', border: '1px solid rgba(255,255,255,0.1)' }}
+              onFocus={(e) => e.currentTarget.select()}
+              aria-label="Search or enter web address"
               placeholder="Search or enter web address"
             />
             {isLoading && (

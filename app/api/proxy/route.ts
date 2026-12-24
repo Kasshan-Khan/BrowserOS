@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { getSession } from '@/lib/auth/session';
 import { guestRefusal } from '@/lib/auth/guest';
+import { LINK_INTERCEPT_SCRIPT } from '@/lib/browser-frame';
 import { assertPublicUrl, UnsafeUrlError } from '@/lib/security/ssrf';
 
 export const dynamic = 'force-dynamic';
@@ -32,23 +33,6 @@ function escapeAttr(value: string): string {
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;');
 }
-
-// Inside the Browser app, link clicks are handed to the parent window, which
-// loads the next page through the proxy. Opened directly (not framed), links
-// behave normally.
-const LINK_INTERCEPT_SCRIPT = `<script>
-document.addEventListener('click', function (e) {
-  if (window.parent === window) return;
-  var link = e.target && e.target.closest ? e.target.closest('a[href]') : null;
-  if (!link) return;
-  var raw = link.getAttribute('href') || '';
-  if (raw.charAt(0) === '#') return;
-  var href = link.href;
-  if (!/^https?:/i.test(href)) return;
-  e.preventDefault();
-  window.parent.postMessage({ type: 'BROWSER_NAVIGATE', url: href }, '*');
-});
-</script>`;
 
 function injectBase(html: string, pageUrl: URL): string {
   const baseHref = escapeAttr(`${pageUrl.origin}${pageUrl.pathname}`);

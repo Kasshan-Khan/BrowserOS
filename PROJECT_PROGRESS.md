@@ -35,20 +35,26 @@
 - `POST /api/auth/guest` — "Try it": a guest desktop with sample files for 24 hours (10 per address and day, 200 at a time)
 - `POST /api/auth/guest/keep` — Turns the guest desktop into an account; files, windows and settings stay
 - Guests have 3 MB for text (no uploads) and cannot use the web proxy, or send or receive friend requests; they are deleted at sign-out or by the clean-up
+- `DELETE /api/auth/me` — Deletes the account and everything in it. Needs the password (guests have none); groups go to the member who has been there longest
 - `POST /api/auth/change-password` — Needs the current password (attempts limited per user); signs out the other devices and voids open reset links
 - HTTP-only secure cookies
 - Redis sliding-window rate limiting on auth endpoints, keyed by an IP forged headers cannot change (Cloudflare's `CF-Connecting-IP` from Render's proxy only; IPv6 per /64)
 - Audit logging on all auth events
-- Login page, Signup page, Reset password page (all with Suspense)
+- Sign-in, sign-up and reset pages: the system's sign-in screen, with a wallpaper and the time beside the form; passwords can be shown; errors are next to their field
+- After signing in, only pages of this site are followed (`lib/safe-path.ts`): a link with another site in `?from=` leads to the desktop
 
 ### Phase 3 — Desktop Shell ✅
 - Desktop component with wallpaper classes
 - 4 wallpaper themes (Midnight, Aurora, Sunset, Ocean)
 - Desktop icons with drag-and-drop positioning
 - Right-click context menu (open apps, change wallpaper)
-- Desktop layout persistence (server-synced, debounced)
-- Global keyboard shortcuts (Ctrl+E, Ctrl+T, Ctrl+,)
-- Files in `/home/Desktop` shown on the desktop; drag and drop between the desktop and File Explorer (folders, open folder, breadcrumbs) moves files; dropping computer files uploads them
+- Own picture as wallpaper (any picture in the user's files)
+- Desktop layout persistence (server-synced, debounced), sent only when something changed
+- The page contains the user's layout, windows and files (`lib/desktop-boot.ts`), so opening the desktop needs no API call
+- Global keyboard shortcuts (Ctrl+E, Ctrl+, and those for windows), listed in Settings → Keyboard
+- Launcher with every app and recent files; notification centre
+- Installable as an app (manifest and icons)
+- Files in `/home/Desktop` shown on the desktop; drag and drop between the desktop and File Explorer (folders, open folder, breadcrumbs) moves files; dropping computer files uploads them; right-click or Delete removes them
 - Phones (< 768 px): full-screen apps, home-screen grid, taskbar Home button
 
 ### Phase 4 — Window Manager ✅
@@ -59,6 +65,7 @@
 - Double-click titlebar to maximize/restore
 - Window state persistence (server-synced, 2s debounce)
 - Multiple instances support
+- Snapping to halves and corners by dragging or with the keyboard, a window switcher, "show desktop"
 - Opening a file focuses its existing window; the same file in a collab session gets its own window
 
 ### Phase 5 — Virtual File System ✅
@@ -78,7 +85,11 @@
 - `GET /api/fs/:nodeId/versions`, `GET/POST /api/fs/:nodeId/versions/:versionId` — Earlier contents: list, read, restore (30 per file, 2 MB each, 25 MB per user)
 - `GET/POST /api/fs/:nodeId/comments`, `PATCH/DELETE …/comments/:commentId` — Comments on documents
 - `GET /api/fs/files?folderId=` — The text files of a folder and its subfolders, for running programs (200 files, 3 MB)
+- `GET /api/fs/recent` — The files that changed last
+- `GET /api/fs/usage` — Space used and the largest files
+- `GET /api/fs/zip?ids=` — Files and folders as one zip file
 - `GET /api/fs/:nodeId/download` — File bytes after a permission check; only images, PDF, audio, video and plain text inline, everything else as a download; no scripts (CSP)
+- Times in raw SQL go through `sqlTime()` (`lib/db.ts`), so they are right whatever time zone the database is set to
 - Self-referential tree in PostgreSQL
 - Soft delete with `deletedAt` timestamp: everything deleted together is one Trash item and is restored together; removed for good after 30 days, stored objects included (cleanup every 6 hours, one server at a time)
 - Sharing a folder shares everything in it; what others add belongs to the folder's owner and uses their space; paths of other people's folders are never revealed
@@ -88,16 +99,20 @@
 - `npm run repair:vfs` — one-time repair of the damage done by the earlier path-based code (preview by default, `-- --apply` to change)
 
 ### Phase 6 — Applications ✅
-- **File Explorer** — Grid/list view, breadcrumb navigation, create/rename/delete, context menu, drag and drop, uploads, live refresh, Share… dialog, "Shared with me"
+- **File Explorer** — Grid/list view, breadcrumb navigation, create/rename/delete, context menu, drag and drop, copy and paste, keyboard control, sorting, uploads, zip downloads, live refresh, Share… dialog, "Shared with me"
 - **Trash** — Restore, Delete forever, Empty Trash, days left for each item
-- **File Viewer** — Uploaded images, PDFs, audio and video (opened from files; hidden from the app list)
+- **File Viewer** — Uploaded images (previous/next, zoom), PDFs, audio and video (opened from files; hidden from the app list)
+- **Sheets** — Spreadsheets in `.csv` files: formulas, fill down, sorting, undo, charts
+- **Paint** — Vector drawings (`.bdraw`): pen, shapes, arrows, text, undo, PNG export
+- **Calendar** — Month view, repeating events and reminders in an `.ics` file; reminders show while the desktop is open
 - **Terminal** — Shell on the VFS with pipes, redirects, `&&`/`||`, wildcards, Tab completion, history and Ctrl+C; runs programs (`python`, `node`)
 - **Documents** — Tiptap editor on a Yjs document: formatting, tables, checklists, live cursors, comments, version history, export and print
 - **Code** — CodeMirror editor with a file tree; runs Python (Pyodide) and JavaScript/TypeScript in the browser, previews web pages
 - **Text Editor** — Line numbers, auto-save (1.5s debounce), Ctrl+S, Save As, dirty indicator, view-only mode for shared files, version history
-- **Notes** — Sidebar note list, rich text editing, auto-title from content
-- **Calculator** — Full arithmetic with operator chaining and history
-- **Settings** — Wallpaper picker, taskbar pin/unpin, account info, security (signed-in devices, change password), about section
+- **Text Editor previews** — Markdown side by side, line wrap
+- **Notes** — Sidebar note list, auto-title from content; every note is a file
+- **Calculator** — Whole expressions with brackets, powers and roots, by keyboard or buttons, with history
+- **Settings** — Wallpaper picker, taskbar pin/unpin, keyboard shortcuts, storage, display name, security (signed-in devices, change password), about section
 - Plugin architecture via `AppRegistry` — apps are dynamically registerable
 
 ### Phase 7 — Realtime ✅
@@ -108,8 +123,11 @@
 - FS events: node created/updated/deleted/moved → synced in real-time to everyone with access; sharing changes → `fs:shared`, `fs:shares_changed`
 - `useSocket` hook — auto-connects on authentication, handles all events
 - Reconnection never gives up: exponential backoff (1s → 30s, randomised), immediate retry on `online` / tab visible, "Reconnecting…" indicator after 2s offline
-- `useWindowPersistence` — debounced window state sync
-- `useDesktopLayoutPersistence` — debounced layout sync
+- `lib/client/desktop-sync.ts` — saves windows and layout after a change, and never what just arrived from another tab
+- Group chats: only members receive messages, also after a reconnect; only friends can be added; unsent text is kept; the owner adds and removes people, members can leave
+- Deleting a message removes it for everyone, and takes the file sent with it away from the others; ending a friendship keeps the messages, and stops messages and calls at once
+- Calls: `call:handled` stops the ringing on a person's other devices; closing the call window hangs up; unanswered calls end after 45 seconds
+- AirDrop: a transfer is claimed before the file is copied, so accepting twice makes one copy; files that wait are shown at the next visit
 - Collab Editor on a Yjs CRDT: small updates per edit, simultaneous edits merge; per-session update log in Redis (compacted), late joiners get the merged document, offline edits resync on reconnect
 - Collab saving: any session member saves via `PUT /api/social/collab`, which writes the server's merged document to the owner's file (owner can be offline; invitees get no direct file access)
 - Documents sync over `doc:*` events: edits go to a Redis list first and are merged into the file every few seconds; access changes apply to open documents at once; unsaved edits are written when the server stops
@@ -119,7 +137,8 @@
 - `GET /api/search` — Unified search endpoint (files)
 - `GlobalSearch` overlay — Ctrl/Cmd+Space to open
 - Instant app search (local registry)
-- Async file search with debounce (150ms)
+- Async file search with debounce (150ms), by name and inside files, with the matching line
+- Settings pages and sums (`15% of 80`)
 - Keyboard navigation (↑↓ to navigate, Enter to open, Esc to close)
 
 ### Phase 9 — Security ✅
@@ -139,7 +158,7 @@
 - Socket handlers registered before async setup (no lost events after connect) and crash-safe (errors logged, never unhandled)
 - Audit log on all auth, FS, desktop events
 - `server-only` markers on all server modules
-- CSP + security headers in next.config.ts
+- CSP + security headers in next.config.mjs (plain JavaScript, so that starting the server needs no TypeScript compiler)
 - Timing-safe login (constant-time even for missing users)
 - `GET/DELETE /api/admin/audit` — Admin-only audit log access
 - Dependencies kept free of known vulnerabilities (`npm audit`: 0); patched transitive versions pinned with `overrides`
@@ -155,10 +174,12 @@
 - [x] File upload support (Supabase Storage for binary files)
 - [x] Drag-and-drop between File Explorer and desktop
 - [x] Phone layout
-- [x] End-to-end tests: `npm run test:e2e` (HTTP and Socket.IO, 216 checks, runs in CI with a Supabase Storage stand-in)
-- [x] Browser UI tests: `npm run test:ui` (Playwright in Chromium: auth, windows, File Explorer, drag and drop, Trash, sharing, documents, Code app and Terminal, guest desktops, Security page, phone layout; runs in CI)
+- [x] End-to-end tests: `npm run test:e2e` (HTTP and Socket.IO, 285 checks, runs in CI with a Supabase Storage stand-in)
+- [x] Browser UI tests: `npm run test:ui` (Playwright in Chromium: auth, windows, File Explorer, drag and drop, Trash, sharing, documents, Sheets, Paint, Calendar, Notes, Messenger, calls, AirDrop, Browser, search, Code app and Terminal, guest desktops, Settings, phone layout; runs in CI)
 - [x] Load test: `npm run test:load` (one server on a laptop: 1,000 active users work well, the limit is between 1,250 and 1,750 and is the processor; guide and recorded evidence in `tests/load`; not run in CI)
 - [x] Documents with comments, version history, the Code app, a real Terminal, guest desktops
+- [x] Faster start, desktop and file actions; Sheets, Paint, Calendar, notifications, search inside files, window snapping
+- [ ] Unread counts for group messages sent while away (needs a migration)
 - [ ] AI assistant (planned)
 - [x] Trash with restore, file sharing between friends, Security page in Settings
 - [ ] Unit tests for VFS logic and auth (security guards, collab merge logic, window store, VFS repair, access and Trash rules, version rules, documents, Terminal commands, program runner, upload rules and email settings are covered: `npm test`)
@@ -242,6 +263,22 @@
 **Decision:** "Try it" creates a normal user row with `guestUntil`; keeping the desktop clears it.
 **Rationale:** Every app works without special cases, and keeping the desktop moves nothing. The few actions that reach other people or websites are refused for guests on the server.
 
+### ADR-017: The desktop's data comes with the page
+**Decision:** `/desktop` reads the layout, windows and desktop files on the server and puts them into the page. The browser saves changes only, never what it just received.
+**Rationale:** Eight API calls per opened desktop, each with its own session check, were most of the waiting time. Saving received values again made open tabs write to each other without end, which filled the audit log.
+
+### ADR-018: File actions as single SQL statements
+**Decision:** Creating, moving, copying and renaming check access and change the tree in one or two recursive statements (`lib/vfs/tree.ts`), instead of one query per step.
+**Rationale:** The database is a network round trip away, so the number of trips decides how long an action takes.
+
+### ADR-019: The server is bundled when building
+**Decision:** `npm run build` also bundles `server.ts` into `dist/server.js` with esbuild, and static files are compressed once, at build time.
+**Rationale:** Compiling TypeScript at every start took seconds and twice the memory, which matters on a server with a tenth of a core that sleeps when idle.
+
+### ADR-020: Apps save ordinary files
+**Decision:** Sheets use `.csv`, the Calendar `.ics`, notes are text files.
+**Rationale:** Search, sharing, versions, the Terminal and downloads work for them without special cases, and people can take their data elsewhere.
+
 ---
 
 ## Commit History
@@ -257,6 +294,7 @@
 | POST | /api/auth/login | Login |
 | POST | /api/auth/logout | Logout |
 | GET | /api/auth/me | Current user |
+| PATCH/DELETE | /api/auth/me | Change the display name / delete the account |
 | POST | /api/auth/reset-password | Request/complete reset |
 | GET/DELETE | /api/auth/sessions | List devices / sign out the others |
 | DELETE | /api/auth/sessions/[sessionId] | Sign out one device |
@@ -278,6 +316,12 @@
 | GET/POST | /api/fs/[nodeId]/comments | Document comments |
 | PATCH/DELETE | /api/fs/[nodeId]/comments/[commentId] | Resolve / delete one |
 | GET | /api/fs/files | Text files of a folder, for programs |
+| GET | /api/fs/recent | Files that changed last (`?limit=`, up to 200) |
+| GET | /api/fs/usage | Space used, largest files |
+| GET | /api/fs/zip | Files and folders as a zip |
+| GET | /api/social/waiting | Unread messages, friend requests and files to accept |
+| DELETE | /api/social/messages?id= | Delete an own message for everyone |
+| DELETE | /api/social/friends?id= | End a friendship, or take back a request |
 | GET | /api/search | Unified search |
 | GET | /api/admin/audit | Audit logs (admin) |
 | GET | /api/health | Database + Redis status (public) |

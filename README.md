@@ -9,21 +9,28 @@ A production-grade, web-based operating system built with Next.js 15, TypeScript
 - **Documents** — Formatted documents with headings, lists, checklists, tables, links and comments. Several people can write in one document at the same time and see each other's cursors. Export as a web page or print to PDF.
 - **Version history** — Earlier contents of text files and documents are kept automatically (up to 30 per file). Look at any of them and restore it.
 - **Code & running programs** — A code editor with a file tree that runs Python and JavaScript/TypeScript in your browser and previews web pages. Programs can use the other files in their folder, ask for input and save new files.
-- **Desktop Environment** — Wallpaper themes, desktop icons, right-click context menus, drag-and-drop positioning, and persistent layout synced across devices. Files in `/home/Desktop` appear on the desktop; drag files between the desktop and File Explorer (onto folders, the open folder or its breadcrumbs) to move them.
+- **Sheets** — Spreadsheets saved as `.csv` files, with formulas, sorting, undo and charts (columns, bars, lines).
+- **Paint** — Draw with a pen, shapes, arrows and text. Drawings stay editable, and can be exported as a PNG picture.
+- **Calendar** — Events with repeats and reminders, saved as a normal `.ics` file.
+- **Desktop Environment** — Wallpaper themes or your own picture, desktop icons, right-click context menus, drag-and-drop positioning, and persistent layout synced across devices. Files in `/home/Desktop` appear on the desktop; drag files between the desktop and File Explorer (onto folders, the open folder or its breadcrumbs) to move them.
 - **Phones** — On small screens apps open full screen, the desktop becomes a home screen of apps and Desktop files, and the taskbar switches apps (🏠 returns home).
-- **Window Manager** — Resizable, draggable, multi-instance windows with z-index stacking and macOS-style traffic light controls.
-- **Virtual File System** — Nested directories, search, move/copy/delete/rename, and RBAC permissions (Owner/Editor/Viewer) that apply to everything inside a folder.
-- **Trash** — Deleted files go to the Trash with an Undo button. Restore them with their contents, delete them forever, or let them be removed after 30 days.
+- **Window Manager** — Resizable, draggable, multi-instance windows with z-index stacking and macOS-style traffic light controls. Drag a window to an edge, or press `Ctrl+Alt+Arrow`, to snap it; `` Alt+` `` switches between windows. Settings → Keyboard lists every shortcut.
+- **Virtual File System** — Nested directories, search, move/copy/delete/rename, copy and paste, full keyboard control, downloads of files and folders as a zip, and RBAC permissions (Owner/Editor/Viewer) that apply to everything inside a folder.
+- **Trash** — Delete files from the desktop, File Explorer or an app's own list. They go to the Trash with an Undo button. Restore them with their contents, delete them forever, or let them be removed after 30 days.
 - **Sharing** — Right-click a file or folder and choose Share… to let friends view or edit it. They find it in "Shared with me", and changes and access updates appear live on both sides.
-- **Security settings** — See the devices signed in to your account, sign out one or all others at once, and change your password.
+- **Security settings** — See the devices signed in to your account, sign out one or all others at once, and change your password. Settings → Account deletes the account with everything in it.
 - **Uploads** — Upload from File Explorer or drop files from your computer onto the desktop or a folder (up to 10 MB each). Text files stay editable; images, PDFs, audio and video are stored in a private Supabase Storage bucket and open in the File Viewer.
 - **Terminal** — Works on your files with pipes, redirects, wildcards, Tab completion and history, and runs programs (`python main.py`, `node app.js`).
-- **Built-in Applications** — File Explorer, Documents, Code, Terminal, Text Editor, Notes, Calculator, Settings, Trash.
-- **Messaging & Socials** — Real-time messaging, group chats, friends lists, typing indicators, and online/offline presence status.
-- **Video & Voice Calls (WebRTC)** — Peer-to-peer encrypted video, voice, and screen-sharing using custom WebRTC signaling.
+- **Built-in Applications** — File Explorer, Documents, Sheets, Paint, Code, Terminal, Text Editor (with a Markdown preview), Notes, Calendar, Calculator, picture viewer, Settings, Trash.
+- **Notifications** — Messages, shared files, friend requests and event reminders in one place on the taskbar.
+- **Messaging & Socials** — Real-time messaging, group chats, friends lists, and online/offline presence status. Messages can be deleted for everyone, friends removed, and groups left or deleted. AirDrop sends a copy of any file to a friend, who accepts or declines it, also later if they are offline.
+- **Video & Voice Calls (WebRTC)** — Peer-to-peer encrypted video and voice calls using custom WebRTC signaling. Every device of the person rings until one answers.
+- **Browser** — Opens websites through a sandboxed proxy, with a search from the address bar. Sites that refuse visits from servers do not open.
 - **Collab Editor** — Real-time collaborative text editing backed by a Yjs CRDT, so simultaneous edits from several users merge instead of overwriting each other. Any participant's edits are saved to the file, even when its owner is offline.
 - **Plugin Architecture** — Applications are dynamically registerable via a self-contained app registry.
-- **Global Search** — `Ctrl+Space` (or `Cmd+Space`) overlay with instant app search and async file search.
+- **Global Search** — `Ctrl+Space` (or `Cmd+Space`) overlay that finds apps, settings, files and the text inside files, and works out sums (`15% of 80`).
+- **Fast on small servers** — The desktop arrives with its data in the page, so it opens without a single extra API call, and an idle desktop sends nothing. The server starts in about a second and uses about 110 MB of memory (measured on a laptop).
+- **Installable** — Can be installed as an app from the browser's menu, with its own window and icon.
 - **Realtime Sync** — Multi-device desktop, file, and message syncing via Socket.IO + Redis Pub/Sub. Lost connections retry indefinitely with backoff, reconnect at once when the network returns, and show a "Reconnecting…" indicator.
 
 ## 🛠 Tech Stack
@@ -78,7 +85,7 @@ npm run prisma:seed
 npm run dev
 ```
 
-Run the unit tests (security guards, collaborative-editing merge logic, documents, version rules, Terminal commands, program runner, window manager, file-system repair, sharing and Trash rules):
+Run the unit tests (security guards, collaborative-editing merge logic, documents, version rules, Terminal commands, program runner, window manager, spreadsheet formulas, calendar files, search, drawings, file-system repair, sharing and Trash rules):
 
 ```bash
 npm test
@@ -90,7 +97,7 @@ Run the end-to-end suite against a running local server (`npm run build && npm s
 npm run test:e2e
 ```
 
-Run the browser UI tests (Playwright, Chromium) against the same running server: sign-up and login, opening apps and windows, File Explorer, drag and drop between the desktop and File Explorer, the Trash, sharing between two users, documents, the Code app and Terminal, guest desktops, the Security page, and the phone layout. Install the browser once with `npx playwright install chromium`; the same localhost-only rule applies:
+Run the browser UI tests (Playwright, Chromium) against the same running server: sign-up and login, opening apps and windows, File Explorer, drag and drop between the desktop and File Explorer, the Trash, sharing between two users, documents, Sheets, Paint, Calendar, Notes, Messenger, search, the Code app and Terminal, guest desktops, Settings, and the phone layout. Install the browser once with `npx playwright install chromium`; the same localhost-only rule applies:
 
 ```bash
 npm run test:ui
@@ -194,6 +201,7 @@ browseros/
 ├── hooks/             # Custom React hooks (useSocket, useWebRTC)
 ├── lib/               # Server-side logic (auth, db, redis, vfs, rbac, socket.io)
 ├── store/             # Zustand global state slices
+├── scripts/           # Server build (one bundled file) and one-time repairs
 ├── types/             # Shared TypeScript types
 ├── registry/          # Application plugin registry
 ├── public/sandbox/    # Isolated pages that run users' programs and web previews

@@ -1,315 +1,176 @@
 'use client';
 
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react';
 import type { AppWindowProps } from '@/registry/app-registry';
+import { ScreenView } from '@/components/screen/ScreenView';
+import { openNode } from '@/lib/client/fs';
+import type { RunningProgram } from '@/lib/run/program';
+import { runInFolder } from '@/lib/run/run-file';
+import { Screen } from '@/lib/run/screen';
+import { browserDrive } from '@/lib/shell/browser-drive';
+import { Shell, type ShellHost } from '@/lib/shell/shell';
+import { useAuthStore } from '@/store/auth.store';
+import { useWindowStore } from '@/store/window.store';
 
-interface TerminalLine {
-  type: 'input' | 'output' | 'error';
-  content: string;
-}
-
-interface VfsNode {
-  id: string;
-  name: string;
-  type: 'FILE' | 'DIRECTORY';
-  parentId: string | null;
-  content?: string;
-  path: string;
-  size: number;
-}
-
-export default function Terminal({ instanceId, appState, onStateChange }: AppWindowProps) {
-  const [lines, setLines] = useState<TerminalLine[]>([
-    { type: 'output', content: 'BrowserOS Terminal v1.0' },
-    { type: 'output', content: 'Type "help" for available commands.' },
-    { type: 'output', content: '' },
-  ]);
-  const [input, setInput] = useState('');
-  const [cwd, setCwd] = useState<string | null>((appState.cwd as string) ?? null);
-  const [cwdPath, setCwdPath] = useState<string>('/');
-  const [history, setHistory] = useState<string[]>([]);
-  const [historyIndex, setHistoryIndex] = useState(-1);
+export default function Terminal({ appState, onStateChange, onClose }: AppWindowProps) {
+  const openWindow = useWindowStore((s) => s.openWindow);
+  const username = useAuthStore((s) => s.user?.username);
+  const [value, setValue] = useState('');
+  const [cwd, setCwd] = useState((appState.path as string | undefined) ?? '/home');
+  const [busy, setBusy] = useState(false);
+  const [asking, setAsking] = useState(false); // a program waits for a line
+  const [status, setStatus] = useState('');
   const inputRef = useRef<HTMLInputElement>(null);
-  const bottomRef = useRef<HTMLDivElement>(null);
+  const windowRef = useRef<HTMLDivElement>(null);
+  const running = useRef<{ abort: AbortController; program?: RunningProgram } | null>(null);
+  const recalled = useRef<{ index: number; draft: string } | null>(null);
 
-  // Load cwd path on mount
-  useEffect(() => {
-    if (cwd) {
-      fetch(`/api/fs/${cwd}`, { credentials: 'include' })
-        .then((r) => r.json())
-        .then(({ data }) => data?.node && setCwdPath(data.node.path))
-        .catch(() => {});
-    }
+  const screen = useMemo(() => {
+    const s = new Screen();
+    s.write('BrowserOS Terminal\nType "help" for the commands.\n\n', 'info');
+    return s;
   }, []);
 
-  useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
-  }, [lines]);
+  // What commands need from this window; always the current one
+  const host = useRef<ShellHost>(null!);
+  host.current = {
+    user: username ?? 'user',
+    clear: () => screen.clear(),
+    open: (node) => openNode(openWindow, node),
+    close: onClose,
+    runProgram: (request, output, signal) => runInFolder(
+      { folderId: request.folderId, entry: request.entry, code: request.code },
+      {
+        language: request.language,
+        args: request.args,
+        stdin: request.stdin ?? undefined,
+        onOutput: (stream, text) => output[stream](text),
+        onInput: () => setAsking(true),
+        onImage: (png) => screen.image(URL.createObjectURL(png)),
+        onStatus: setStatus,
+      },
+      (program) => { if (running.current) running.current.program = program; },
+      signal,
+    ),
+  };
+  const shell = useMemo(() => {
+    const current: ShellHost = {
+      get user() { return host.current.user; },
+      clear: () => host.current.clear(),
+      open: (node) => host.current.open(node),
+      close: () => host.current.close(),
+      runProgram: (...args) => host.current.runProgram(...args),
+    };
+    return new Shell(browserDrive, current, (appState.path as string | undefined) ?? '/home');
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-  function print(content: string, type: TerminalLine['type'] = 'output') {
-    setLines((prev) => [...prev, { type, content }]);
-  }
+  useEffect(() => () => running.current?.abort.abort(), []);
+  // While a program runs there is no input, but Ctrl+C must still arrive here
+  useEffect(() => { (busy && !asking ? windowRef : inputRef).current?.focus({ preventScroll: true }); }, [busy, asking]);
 
-  async function execute(cmd: string) {
-    const parts = cmd.trim().split(/\s+/);
-    const command = parts[0];
-    const args = parts.slice(1);
-
-    switch (command) {
-      case 'help': {
-        print('Available commands:');
-        print('  pwd                  Print working directory');
-        print('  ls [dir]             List directory contents');
-        print('  cd <dir>             Change directory');
-        print('  mkdir <name>         Create directory');
-        print('  touch <name>         Create empty file');
-        print('  rm <name>            Remove file or directory');
-        print('  cat <file>           Print file contents');
-        print('  mv <src> <dst>       Move/rename a node');
-        print('  cp <src> <dst>       Copy a file');
-        print('  clear                Clear the terminal');
-        print('  help                 Show this help');
-        break;
-      }
-
-      case 'pwd': {
-        print(cwdPath || '/');
-        break;
-      }
-
-      case 'ls': {
-        try {
-          const target = args[0];
-          let dirId = cwd;
-
-          if (target) {
-            const nodes = await fetchChildren(cwd);
-            const found = nodes.find((n) => n.name === target && n.type === 'DIRECTORY');
-            if (!found) { print(`ls: ${target}: No such directory`, 'error'); break; }
-            dirId = found.id;
-          }
-
-          const nodes = await fetchChildren(dirId);
-          if (nodes.length === 0) {
-            print('(empty)');
-          } else {
-            const dirs = nodes.filter((n) => n.type === 'DIRECTORY');
-            const files = nodes.filter((n) => n.type === 'FILE');
-            const output = [...dirs.map((n) => `\x1b[34m${n.name}/\x1b[0m`), ...files.map((n) => n.name)].join('  ');
-            print(output);
-          }
-        } catch (err) {
-          print(`ls: ${err}`, 'error');
-        }
-        break;
-      }
-
-      case 'cd': {
-        const target = args[0];
-        if (!target || target === '/') {
-          setCwd(null);
-          setCwdPath('/');
-          onStateChange({ ...appState, cwd: null });
-          break;
-        }
-        if (target === '..') {
-          if (!cwd) { print('Already at root'); break; }
-          const res = await fetch(`/api/fs/${cwd}`, { credentials: 'include' });
-          const { data } = await res.json();
-          if (data?.node?.parentId) {
-            const parentRes = await fetch(`/api/fs/${data.node.parentId}`, { credentials: 'include' });
-            const { data: parentData } = await parentRes.json();
-            setCwd(data.node.parentId);
-            setCwdPath(parentData?.node?.path ?? '/');
-            onStateChange({ ...appState, cwd: data.node.parentId });
-          } else {
-            setCwd(null);
-            setCwdPath('/');
-            onStateChange({ ...appState, cwd: null });
-          }
-          break;
-        }
-        const nodes = await fetchChildren(cwd);
-        const found = nodes.find((n) => n.name === target && n.type === 'DIRECTORY');
-        if (!found) { print(`cd: ${target}: No such directory`, 'error'); break; }
-        setCwd(found.id);
-        setCwdPath(found.path);
-        onStateChange({ ...appState, cwd: found.id });
-        break;
-      }
-
-      case 'mkdir': {
-        if (!args[0]) { print('mkdir: missing operand', 'error'); break; }
-        try {
-          const res = await fetch('/api/fs', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            credentials: 'include',
-            body: JSON.stringify({ name: args[0], type: 'DIRECTORY', parentId: cwd ?? undefined }),
-          });
-          if (res.ok) print(`Created directory: ${args[0]}`);
-          else { const d = await res.json(); print(d.error, 'error'); }
-        } catch { print('mkdir failed', 'error'); }
-        break;
-      }
-
-      case 'touch': {
-        if (!args[0]) { print('touch: missing operand', 'error'); break; }
-        try {
-          const res = await fetch('/api/fs', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            credentials: 'include',
-            body: JSON.stringify({ name: args[0], type: 'FILE', parentId: cwd ?? undefined, content: '' }),
-          });
-          if (res.ok) print(`Created: ${args[0]}`);
-          else { const d = await res.json(); print(d.error, 'error'); }
-        } catch { print('touch failed', 'error'); }
-        break;
-      }
-
-      case 'rm': {
-        if (!args[0]) { print('rm: missing operand', 'error'); break; }
-        const nodes = await fetchChildren(cwd);
-        const found = nodes.find((n) => n.name === args[0]);
-        if (!found) { print(`rm: ${args[0]}: No such file or directory`, 'error'); break; }
-        const res = await fetch(`/api/fs/${found.id}`, { method: 'DELETE', credentials: 'include' });
-        if (res.ok) print(`Removed: ${args[0]} (it is in the Trash)`);
-        else print(`rm: failed`, 'error');
-        break;
-      }
-
-      case 'cat': {
-        if (!args[0]) { print('cat: missing operand', 'error'); break; }
-        const nodes = await fetchChildren(cwd);
-        const found = nodes.find((n) => n.name === args[0] && n.type === 'FILE');
-        if (!found) { print(`cat: ${args[0]}: No such file`, 'error'); break; }
-        const res = await fetch(`/api/fs/${found.id}`, { credentials: 'include' });
-        const { data } = await res.json();
-        if (data?.node?.content) {
-          data.node.content.split('\n').forEach((line: string) => print(line));
-        } else {
-          print('(empty file)');
-        }
-        break;
-      }
-
-      case 'mv': {
-        if (!args[0] || !args[1]) { print('mv: usage: mv <source> <dest>', 'error'); break; }
-        const nodes = await fetchChildren(cwd);
-        const src = nodes.find((n) => n.name === args[0]);
-        if (!src) { print(`mv: ${args[0]}: not found`, 'error'); break; }
-        const res = await fetch(`/api/fs/${src.id}`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'include',
-          body: JSON.stringify({ name: args[1] }),
-        });
-        if (res.ok) print(`Renamed: ${args[0]} → ${args[1]}`);
-        else print('mv: failed', 'error');
-        break;
-      }
-
-      case 'cp': {
-        if (!args[0] || !args[1]) { print('cp: usage: cp <source> <dest>', 'error'); break; }
-        const nodes = await fetchChildren(cwd);
-        const src = nodes.find((n) => n.name === args[0] && n.type === 'FILE');
-        if (!src) { print(`cp: ${args[0]}: not found`, 'error'); break; }
-        const res = await fetch(`/api/fs/${src.id}/copy`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          credentials: 'include',
-          body: JSON.stringify({ newParentId: cwd, newName: args[1] }),
-        });
-        if (res.ok) print(`Copied: ${args[0]} → ${args[1]}`);
-        else print('cp: failed', 'error');
-        break;
-      }
-
-      case 'clear': {
-        setLines([]);
-        break;
-      }
-
-      case '': {
-        break;
-      }
-
-      default: {
-        print(`${command}: command not found`, 'error');
-        print('Type "help" for available commands.');
-      }
+  async function run(line: string) {
+    screen.write(`${cwd}$ ${line}\n`, 'in');
+    if (!line.trim()) return;
+    const abort = new AbortController();
+    running.current = { abort };
+    setBusy(true);
+    try {
+      await shell.run(line, { out: (text) => screen.write(text), err: (text) => screen.write(text, 'err') }, abort.signal);
+    } catch (err) {
+      screen.writeLine((err as Error).message, 'err');
+    }
+    running.current = null;
+    screen.freshLine();
+    setBusy(false);
+    setAsking(false);
+    setStatus('');
+    if (shell.cwd !== cwd) {
+      setCwd(shell.cwd);
+      onStateChange({ ...appState, path: shell.cwd });
     }
   }
 
-  async function fetchChildren(dirId: string | null): Promise<VfsNode[]> {
-    const url = dirId ? `/api/fs?parentId=${dirId}` : '/api/fs';
-    const res = await fetch(url, { credentials: 'include' });
-    const { data } = await res.json();
-    return data?.nodes ?? [];
+  function submit() {
+    const line = value;
+    setValue('');
+    recalled.current = null;
+    if (asking) {
+      setAsking(false);
+      screen.write(`${line}\n`, 'in');
+      running.current?.program?.input(line);
+    } else if (!busy) void run(line);
   }
 
-  async function handleSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    const cmd = input.trim();
-    print(`${cwdPath}$ ${cmd}`, 'input');
-    setHistory((prev) => [cmd, ...prev.slice(0, 99)]);
-    setHistoryIndex(-1);
-    setInput('');
-    await execute(cmd);
+  function interrupt() {
+    if (busy) {
+      screen.write('^C\n', 'in');
+      running.current?.abort.abort();
+    } else {
+      screen.write(`${cwd}$ ${value}^C\n`, 'in');
+      setValue('');
+    }
   }
 
-  function handleKeyDown(e: React.KeyboardEvent) {
-    if (e.key === 'ArrowUp') {
+  async function complete() {
+    const { line, choices } = await shell.complete(value);
+    if (line !== value) setValue(line);
+    else if (choices.length > 1) {
+      screen.write(`${cwd}$ ${value}\n`, 'in');
+      screen.write(`${choices.slice(0, 60).join('  ')}\n`);
+    }
+  }
+
+  function recall(step: number) {
+    const { history } = shell;
+    const from = recalled.current ?? { index: history.length, draft: value };
+    const index = Math.min(Math.max(from.index + step, 0), history.length);
+    recalled.current = { ...from, index };
+    setValue(index === history.length ? from.draft : history[index]);
+  }
+
+  function handleKey(e: KeyboardEvent) {
+    const copying = !!window.getSelection()?.toString() || (inputRef.current && inputRef.current.selectionStart !== inputRef.current.selectionEnd);
+    if (e.ctrlKey && !e.shiftKey && e.key.toLowerCase() === 'c' && !copying) {
       e.preventDefault();
-      const newIndex = Math.min(historyIndex + 1, history.length - 1);
-      setHistoryIndex(newIndex);
-      setInput(history[newIndex] ?? '');
-    } else if (e.key === 'ArrowDown') {
+      interrupt();
+    } else if (e.ctrlKey && e.key.toLowerCase() === 'd' && asking) {
       e.preventDefault();
-      const newIndex = Math.max(historyIndex - 1, -1);
-      setHistoryIndex(newIndex);
-      setInput(newIndex === -1 ? '' : history[newIndex]);
+      setAsking(false);
+      running.current?.program?.input(null);
+    } else if (e.ctrlKey && e.key.toLowerCase() === 'l') {
+      e.preventDefault();
+      screen.clear();
+    } else if (busy) return;
+    else if (e.key === 'Tab' && !e.shiftKey && value) {
+      e.preventDefault();
+      void complete();
+    } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      recall(e.key === 'ArrowUp' ? -1 : 1);
     }
   }
 
   return (
-    <div
-      className="flex flex-col h-full font-mono text-sm"
-      style={{ background: '#11111b', color: '#cdd6f4' }}
-      onClick={() => inputRef.current?.focus()}
-    >
-      <div className="flex-1 overflow-auto p-3 space-y-0.5">
-        {lines.map((line, i) => (
-          <div
-            key={i}
-            style={{
-              color: line.type === 'error' ? '#f38ba8' : line.type === 'input' ? '#a6e3a1' : '#cdd6f4',
-              whiteSpace: 'pre-wrap',
-              wordBreak: 'break-all',
-            }}
-          >
-            {line.content || '\u00A0'}
-          </div>
-        ))}
-        <div ref={bottomRef} />
-      </div>
-
-      <form onSubmit={handleSubmit} className="flex items-center px-3 py-2 gap-2 flex-shrink-0" style={{ borderTop: '1px solid rgba(255,255,255,0.06)' }}>
-        <span style={{ color: '#a6e3a1', flexShrink: 0 }}>{cwdPath}$</span>
-        <input
-          ref={inputRef}
-          autoFocus
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          onKeyDown={handleKeyDown}
-          className="flex-1 bg-transparent outline-none"
-          style={{ color: '#cdd6f4', caretColor: '#89b4fa' }}
-          spellCheck={false}
-          autoCapitalize="none"
-          autoCorrect="off"
-        />
-      </form>
+    <div ref={windowRef} className="flex flex-col h-full outline-none" tabIndex={-1} onKeyDown={handleKey} style={{ background: '#11111b' }}>
+      <ScreenView
+        screen={screen}
+        label="Terminal output"
+        inputRef={inputRef}
+        input={busy && !asking ? null : {
+          prompt: asking ? undefined : `${cwd}$ `,
+          label: asking ? 'Input for the program' : 'Command',
+          value,
+          onChange: setValue,
+          onSubmit: submit,
+        }}
+      />
+      {busy && (
+        <div className="flex items-center gap-3 px-3 py-1.5 text-xs flex-shrink-0" style={{ borderTop: '1px solid rgba(255,255,255,0.06)', color: '#a6adc8' }}>
+          <span role="status" className="flex-1 truncate">{status || (asking ? 'Waiting for input' : 'Running…')}</span>
+          <button onClick={interrupt} className="px-2 py-0.5 rounded hover:bg-white/10" style={{ color: '#f38ba8' }}>Stop</button>
+        </div>
+      )}
     </div>
   );
 }

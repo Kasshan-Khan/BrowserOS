@@ -1,7 +1,7 @@
 import { NextRequest } from 'next/server';
 import { getSession } from '@/lib/auth/session';
 import { purgeNode, restoreNode } from '@/lib/vfs/trash';
-import { audienceOf, notifyNode } from '@/lib/vfs/notify';
+import { announceNode } from '@/lib/vfs/notify';
 import { audit } from '@/lib/audit';
 import { emitFsEvent, Events } from '@/lib/socket/server';
 import { ok, unauthorized, handleApiError, getClientIp } from '@/lib/api';
@@ -17,14 +17,14 @@ export async function POST(request: NextRequest, { params }: Params) {
     const { nodeId } = await params;
     const { node, ids, relocated } = await restoreNode(session.userId, nodeId);
 
-    await audit({
+    audit({
       userId: session.userId,
       action: 'FS_RESTORE',
       resource: `fs_node:${nodeId}`,
       ipAddress: getClientIp(request),
     });
 
-    notifyNode(await audienceOf(ids), Events.FS_NODE_CREATED, node);
+    announceNode(ids, Events.FS_NODE_CREATED, node);
     const { content: _content, ...restored } = node;
     return ok({ node: restored, relocated });
   } catch (error) {
@@ -41,7 +41,7 @@ export async function DELETE(request: NextRequest, { params }: Params) {
     const { nodeId } = await params;
     const purged = await purgeNode(session.userId, nodeId);
 
-    await audit({
+    audit({
       userId: session.userId,
       action: 'FS_PURGE',
       resource: `fs_node:${nodeId}`,

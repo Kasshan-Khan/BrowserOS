@@ -31,7 +31,7 @@ export async function POST(request: NextRequest, { params }: Params) {
     const input = grantPermissionSchema.parse(await request.json());
     const { node, permission, isNew } = await shareNode(session.userId, nodeId, input.userId, input.level);
 
-    await audit({
+    audit({
       userId: session.userId,
       action: 'FS_PERMISSION_GRANT',
       resource: `fs_node:${nodeId}`,
@@ -39,7 +39,7 @@ export async function POST(request: NextRequest, { params }: Params) {
       ipAddress: getClientIp(request),
     });
 
-    if (isNew) emitFsEvent(input.userId, Events.FS_SHARED, { name: node.name, from: session.displayName });
+    if (isNew) emitFsEvent(input.userId, Events.FS_SHARED, { nodeId, name: node.name, from: session.displayName });
     else emitFsEvent(input.userId, Events.FS_SHARES_CHANGED, {});
     await refreshDocRooms([input.userId]);
     return ok({ permission });
@@ -61,7 +61,7 @@ export async function DELETE(request: NextRequest, { params }: Params) {
 
     await unshareNode(session.userId, nodeId, targetUserId);
 
-    await audit({
+    audit({
       userId: session.userId,
       action: 'FS_PERMISSION_REVOKE',
       resource: `fs_node:${nodeId}`,

@@ -26,9 +26,16 @@ export async function GET(request: NextRequest, { params }: Params) {
       'Content-Type': inline ? node.mimeType! : 'application/octet-stream',
       'Content-Disposition': contentDisposition(inline ? 'inline' : 'attachment', node.name),
       'X-Content-Type-Options': 'nosniff',
-      'Cache-Control': 'private, no-store',
+      // The browser may keep the file, but asks every time whether it changed
+      // and whether it may still be seen
+      'Cache-Control': 'private, no-cache',
+      ETag: `"${node.id}-${(node.contentAt ?? node.updatedAt).getTime()}"`,
     });
-    // Content-Security-Policy for this route is set in next.config.ts
+    // Content-Security-Policy for this route is set in next.config.mjs
+
+    if (!wantDownload && request.headers.get('if-none-match')?.includes(headers.get('ETag')!)) {
+      return new NextResponse(null, { status: 304, headers });
+    }
 
     if (node.storageKey) {
       const object = await getObject(node.storageKey);

@@ -27,7 +27,7 @@ export async function DELETE(request: NextRequest) {
   try {
     const purged = await emptyTrash(session.userId);
 
-    await audit({
+    audit({
       userId: session.userId,
       action: 'FS_PURGE',
       metadata: { all: true, purged },

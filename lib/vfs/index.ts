@@ -1,16 +1,19 @@
 import { prisma } from '@/lib/db';
 import { accessChain, assertPermission, PermissionError } from '@/lib/rbac';
-import { canRemove, levelFromChain, type AccessLevel } from '@/lib/vfs/access';
+import { atLeast, canRemove, levelFromChain, type AccessLevel, type AccessLink } from '@/lib/vfs/access';
 import { VfsError } from '@/lib/vfs/errors';
 import { assertGuestSpace, assertSpace } from '@/lib/vfs/quota';
 import { saveContent } from '@/lib/vfs/versions';
-import { isDocument } from '@/lib/docs/format';
-import { saveDocument } from '@/lib/docs/store';
+import { DOC_MIME, isDocument } from '@/lib/docs/format';
+import { DRAWING_EXTENSION } from '@/lib/files';
+import { SNIPPET_BEFORE, SNIPPET_LENGTH, inJson, tidySnippet } from '@/lib/search/snippet';
+import { savePendingEdits } from '@/lib/docs/store';
+import { descendantIds, insertCopies, insertNodes, nameTaken, newId, nodeColumns, rewriteDescendantPaths, subtree, type NewNode, type NodeCopy, type NodeInfo } from '@/lib/vfs/tree';
 import { copyObject, deleteObjects } from '@/lib/storage';
 import type { FsNode, FsNodeType } from '@prisma/client';
 
 export type { FsNode };
-export { VfsError };
+export { VfsError, descendantIds, rewriteDescendantPaths };
 
 // ─── Path utilities ───────────────────────────────────────────────────────────
 
@@ -40,14 +43,19 @@ export function nodeFor<T extends Pick<FsNode, 'ownerId' | 'name' | 'path'>>(use
 
 // ─── Create a file or directory ───────────────────────────────────────────────
 
-/** The folder, if the user may add things to it. */
-export async function writableFolder(userId: string, folderId: string): Promise<FsNode> {
-  const folder = await prisma.fsNode.findUnique({ where: { id: folderId } });
+/** The folder, if the user may add things to it, and the folders it is in. */
+async function openFolder(userId: string, folderId: string): Promise<{ folder: FsNode; chain: AccessLink[] }> {
+  const [folder, chain] = await Promise.all([
+    prisma.fsNode.findUnique({ where: { id: folderId } }),
+    accessChain(userId, folderId),
+  ]);
   if (!folder || folder.isDeleted) throw new VfsError('Parent directory not found', 404);
   if (folder.type !== 'DIRECTORY') throw new VfsError('Parent is not a directory');
-  if (folder.ownerId !== userId) await assertPermission(userId, folderId, 'EDITOR');
-  return folder;
+  if (!atLeast(levelFromChain(userId, chain), 'EDITOR')) throw new PermissionError();
+  return { folder, chain };
 }
+
+export const writableFolder = async (userId: string, folderId: string): Promise<FsNode> => (await openFolder(userId, folderId)).folder;
 
 /**
  * Creates an item for a user. In a folder someone shared with them, it belongs
@@ -73,37 +81,33 @@ export async function createNode({
     throw new VfsError('Invalid file name');
   }
 
-  let path = `/${name}`;
-  let ownerId = userId;
-  if (parentId) {
-    const parent = await writableFolder(userId, parentId);
-    ownerId = parent.ownerId;
-    path = joinPath(parent.path, name);
-  }
-
-  // Check for duplicate name in same directory (top level: per user)
-  const existing = await prisma.fsNode.findFirst({
-    where: { parentId: parentId ?? null, name, isDeleted: false, ...(parentId ? {} : { ownerId }) },
-  });
-  if (existing) throw new VfsError(`A file named "${name}" already exists here`, 409);
-
   const size = content ? Buffer.byteLength(content, 'utf8') : 0;
-  await assertGuestSpace(ownerId, size, { newItem: true });
+  // Asked together; the answers are looked at in this order
+  const [parent, existing, space] = await Promise.allSettled([
+    parentId ? writableFolder(userId, parentId) : null,
+    // Top level: names are per user
+    prisma.fsNode.findFirst({
+      where: { parentId: parentId ?? null, name, isDeleted: false, ...(parentId ? {} : { ownerId: userId }) },
+      select: { id: true },
+    }),
+    assertGuestSpace(userId, size, { newItems: 1 }),
+  ]);
+  const folder = settled(parent);
+  if (settled(existing)) throw new VfsError(`A file named "${name}" already exists here`, 409);
+  const ownerId = folder?.ownerId ?? userId;
+  if (ownerId === userId) settled(space);
+  else await assertGuestSpace(ownerId, size, { newItems: 1 });
 
-  return prisma.fsNode.create({
-    data: {
-      name,
-      type,
-      parentId,
-      ownerId,
-      content,
-      mimeType,
-      size,
-      path,
-      ...(type === 'FILE' ? { contentAt: new Date(), contentById: userId } : {}),
-      permissions: { create: { userId: ownerId, level: 'OWNER', grantedBy: userId } },
-    },
-  });
+  const [node] = await insertNodes([{
+    id: newId(), name, type, parentId: parentId ?? null, ownerId, content, mimeType,
+    path: folder ? joinPath(folder.path, name) : `/${name}`,
+  }], userId);
+  return node;
+}
+
+function settled<T>(result: PromiseSettledResult<T>): T {
+  if (result.status === 'rejected') throw result.reason;
+  return result.value;
 }
 
 // ─── List directory contents ──────────────────────────────────────────────────
@@ -117,19 +121,18 @@ export async function listDirectory(
   userId: string,
   parentId?: string
 ): Promise<{ nodes: Array<Omit<FsNode, 'content'> & { sharedCount: number }>; access: AccessLevel }> {
-  let access: AccessLevel = 'OWNER';
-  if (parentId) {
-    const level = levelFromChain(userId, await accessChain(userId, parentId));
-    if (!level) throw new PermissionError();
-    access = level;
-  }
-
-  const rows = await prisma.fsNode.findMany({
-    where: { parentId: parentId ?? null, isDeleted: false, ...(parentId ? {} : { ownerId: userId }) },
-    orderBy: [{ type: 'asc' }, { name: 'asc' }],
-    omit: { content: true },
-    include: { _count: { select: { permissions: { where: { level: { not: 'OWNER' } } } } } },
-  });
+  // Asked together: each trip to the database takes longer than the query
+  const [chain, rows] = await Promise.all([
+    parentId ? accessChain(userId, parentId) : null,
+    prisma.fsNode.findMany({
+      where: { parentId: parentId ?? null, isDeleted: false, ...(parentId ? {} : { ownerId: userId }) },
+      orderBy: [{ type: 'asc' }, { name: 'asc' }],
+      omit: { content: true },
+      include: { _count: { select: { permissions: { where: { level: { not: 'OWNER' } } } } } },
+    }),
+  ]);
+  const access = chain ? levelFromChain(userId, chain) : 'OWNER';
+  if (!access) throw new PermissionError();
   const nodes = rows.map(({ _count, ...node }) => ({
     ...nodeFor(userId, node),
     sharedCount: access === 'OWNER' ? _count.permissions : 0,
@@ -137,13 +140,24 @@ export async function listDirectory(
   return { nodes, access };
 }
 
+export function recentFiles(userId: string, limit = 6): Promise<Array<Omit<FsNode, 'content'>>> {
+  return prisma.fsNode.findMany({
+    where: { ownerId: userId, type: 'FILE', isDeleted: false },
+    orderBy: { updatedAt: 'desc' },
+    omit: { content: true },
+    take: limit,
+  });
+}
+
 // ─── Read file content ────────────────────────────────────────────────────────
 
 export async function readFile(userId: string, nodeId: string): Promise<{ node: FsNode; access: AccessLevel }> {
-  const access = levelFromChain(userId, await accessChain(userId, nodeId));
+  const [chain, node] = await Promise.all([
+    accessChain(userId, nodeId),
+    prisma.fsNode.findUnique({ where: { id: nodeId } }),
+  ]);
+  const access = levelFromChain(userId, chain);
   if (!access) throw new PermissionError();
-
-  const node = await prisma.fsNode.findUnique({ where: { id: nodeId } });
   if (!node || node.isDeleted) throw new VfsError('File not found', 404);
 
   return { node: nodeFor(userId, node), access };
@@ -156,9 +170,10 @@ export async function writeFile(
   nodeId: string,
   content: string
 ): Promise<FsNode> {
-  await assertPermission(userId, nodeId, 'EDITOR');
-
-  const node = await prisma.fsNode.findUnique({ where: { id: nodeId } });
+  const [, node] = await Promise.all([
+    assertPermission(userId, nodeId, 'EDITOR'),
+    prisma.fsNode.findUnique({ where: { id: nodeId } }),
+  ]);
   if (!node || node.isDeleted) throw new VfsError('File not found', 404);
   if (node.type !== 'FILE') throw new VfsError('Cannot write to a directory');
   if (node.storageKey) throw new VfsError('This file cannot be edited as text');
@@ -178,20 +193,21 @@ export async function renameNode(
     throw new VfsError('Invalid name');
   }
 
-  await assertPermission(userId, nodeId, 'EDITOR');
-
-  const node = await prisma.fsNode.findUnique({ where: { id: nodeId } });
+  const [, node, taken] = await Promise.all([
+    assertPermission(userId, nodeId, 'EDITOR'),
+    prisma.fsNode.findUnique({ where: { id: nodeId } }),
+    nameTaken(nodeId, { name: newName }),
+  ]);
   if (!node || node.isDeleted) throw new VfsError('Node not found', 404);
   if (newName === node.name) return node;
-
-  await assertNameFree(node.parentId, newName, node.id, node.ownerId);
+  if (taken) throw new VfsError(`An item named "${newName}" already exists there`, 409);
 
   const newPath = joinPath(dirname(node.path), newName);
   const updated = await prisma.fsNode.update({
     where: { id: nodeId },
     data: { name: newName, path: newPath },
   });
-  await rewriteDescendantPaths(nodeId, newPath);
+  if (node.type === 'DIRECTORY') await rewriteDescendantPaths(nodeId, newPath);
   return updated;
 }
 
@@ -200,35 +216,37 @@ export async function renameNode(
 export async function moveNode(
   userId: string,
   nodeId: string,
-  newParentId: string | null
+  newParentId: string | null,
+  /** Something that must be finished before the item is moved */
+  before?: Promise<unknown>,
 ): Promise<FsNode> {
-  const chain = await accessChain(userId, nodeId);
+  const [chain, node, target, taken] = await Promise.all([
+    accessChain(userId, nodeId),
+    prisma.fsNode.findUnique({ where: { id: nodeId } }),
+    newParentId ? openFolder(userId, newParentId).catch((err: Error) => err) : null,
+    nameTaken(nodeId, { parentId: newParentId }),
+    before,
+  ]);
   if (!levelFromChain(userId, chain)) throw new PermissionError();
-
-  const node = await prisma.fsNode.findUnique({ where: { id: nodeId } });
   if (!node || node.isDeleted) throw new VfsError('Node not found', 404);
   if (node.parentId === newParentId) return node; // already there
 
-  const parent = newParentId ? await writableFolder(userId, newParentId) : null;
+  if (target instanceof Error) throw target;
+  const parent = target?.folder;
   // Moving would hand the item over to someone else; the browser copies instead
   if ((parent?.ownerId ?? userId) !== node.ownerId) {
     throw new VfsError('This belongs to someone else than the folder does: copy it instead', 409, 'DIFFERENT_OWNER');
   }
   if (!canRemove(userId, chain)) throw new PermissionError();
+  if (target?.chain.some((link) => link.id === nodeId)) throw new VfsError('Cannot move a folder into itself');
+  if (taken) throw new VfsError(`An item named "${node.name}" already exists there`, 409);
 
-  if (parent && (parent.id === nodeId || (await descendantIds(nodeId)).includes(parent.id))) {
-    throw new VfsError('Cannot move a folder into itself');
-  }
-  const newParentPath = parent?.path ?? '';
-
-  await assertNameFree(newParentId, node.name, node.id, node.ownerId);
-
-  const newPath = joinPath(newParentPath, node.name);
+  const newPath = joinPath(parent?.path ?? '', node.name);
   const updated = await prisma.fsNode.update({
     where: { id: nodeId },
     data: { parentId: newParentId, path: newPath },
   });
-  await rewriteDescendantPaths(nodeId, newPath);
+  if (node.type === 'DIRECTORY') await rewriteDescendantPaths(nodeId, newPath);
   return updated;
 }
 
@@ -243,62 +261,62 @@ export async function copyNode(
   newParentId: string | null,
   newName?: string
 ): Promise<FsNode> {
-  await assertPermission(userId, nodeId, 'VIEWER');
+  const [, items, target] = await Promise.all([
+    assertPermission(userId, nodeId, 'VIEWER'),
+    subtree(nodeId),
+    newParentId ? openFolder(userId, newParentId).catch((err: Error) => err) : null,
+  ]);
+  const node = items[0];
+  if (!node) throw new VfsError('Node not found', 404);
+  if (target instanceof Error) throw target;
+  if (target?.chain.some((link) => link.id === nodeId)) throw new VfsError('Cannot copy a folder into itself');
+  if (items.length > MAX_COPY_ITEMS) throw new VfsError(`Folders with more than ${MAX_COPY_ITEMS} items cannot be copied`);
 
-  let node = await prisma.fsNode.findUnique({ where: { id: nodeId } });
-  if (!node || node.isDeleted) throw new VfsError('Node not found', 404);
-  if (isDocument(node)) node = (await saveDocument(nodeId)) ?? node; // include the latest edits
+  const parent = target?.folder;
+  const ownerId = parent?.ownerId ?? userId;
+  const name = newName ?? `${node.name} (copy)`;
+  const total = (list: NodeInfo[]) => list.reduce((sum, item) => sum + item.size, 0);
+  const uploads = items.filter((item) => item.storageKey);
+  const [existing] = await Promise.all([
+    prisma.fsNode.findFirst({
+      where: { parentId: newParentId, name, isDeleted: false, ...(newParentId ? {} : { ownerId }) },
+      select: { id: true },
+    }),
+    uploads.length > 0 ? assertSpace(ownerId, total(uploads), userId) : null,
+    assertGuestSpace(ownerId, total(items) - total(uploads), { newItems: items.length }),
+    savePendingEdits(items.filter(isDocument).map((item) => item.id)), // include the latest edits
+  ]);
+  if (existing) throw new VfsError(`A file named "${name}" already exists here`, 409);
 
-  const parent = newParentId ? await writableFolder(userId, newParentId) : null;
-  const inside = await descendantIds(nodeId);
-  if (parent && (parent.id === nodeId || inside.includes(parent.id))) {
-    throw new VfsError('Cannot copy a folder into itself');
-  }
-  if (inside.length >= MAX_COPY_ITEMS) {
-    throw new VfsError(`Folders with more than ${MAX_COPY_ITEMS} items cannot be copied`);
-  }
-
-  const stored = await prisma.fsNode.aggregate({
-    where: { id: { in: [nodeId, ...inside] }, storageKey: { not: null } },
-    _sum: { size: true },
+  const made = new Map<string, { id: string; path: string }>(); // source id → its copy
+  const copies = items.map((source): NodeCopy => {
+    const isRoot = source.id === nodeId;
+    const into = isRoot ? null : made.get(source.parentId!)!;
+    const copy = {
+      sourceId: source.id,
+      id: newId(),
+      name: isRoot ? name : source.name,
+      parentId: isRoot ? newParentId : into!.id,
+      path: isRoot ? joinPath(parent?.path ?? '', name) : joinPath(into!.path, source.name),
+    };
+    made.set(source.id, copy);
+    return { ...copy, storageKey: source.storageKey ? `${ownerId}/${copy.id}` : null };
   });
-  if (stored._sum.size) await assertSpace(parent?.ownerId ?? userId, stored._sum.size, userId);
 
-  const madeIds: string[] = [];
-  const madeKeys: string[] = [];
-  const copyOne = async (source: FsNode, parentId: string | null, name: string): Promise<FsNode> => {
-    const copy = await createNode({
-      name,
-      type: source.type,
-      parentId,
-      userId,
-      content: source.content ?? undefined,
-      mimeType: source.mimeType ?? undefined,
-    });
-    madeIds.push(copy.id);
-    if (!source.storageKey) return copy;
-    // Uploaded file: the copy gets its own stored object
-    const key = `${copy.ownerId}/${copy.id}`;
-    await copyObject(source.storageKey, key);
-    madeKeys.push(key);
-    return prisma.fsNode.update({ where: { id: copy.id }, data: { storageKey: key, size: source.size } });
-  };
-
+  const keys: string[] = [];
   try {
-    const root = await copyOne(node, newParentId, newName ?? `${node.name} (copy)`);
-    const newIds = new Map([[node.id, root.id]]);
-    // descendantIds() lists parents before what is inside them
-    for (const id of inside) {
-      const source = await prisma.fsNode.findUnique({ where: { id } });
-      const target = source?.parentId ? newIds.get(source.parentId) : undefined;
-      if (!source || source.isDeleted || !target) continue; // deleted meanwhile
-      newIds.set(id, (await copyOne(source, target, source.name)).id);
+    // Uploaded files: each copy gets its own stored object
+    for (const [i, source] of items.entries()) {
+      const key = copies[i].storageKey;
+      if (!key) continue;
+      await copyObject(source.storageKey!, key);
+      keys.push(key);
     }
+    const root = (await insertCopies(copies, ownerId, userId)).find((copy) => copy.id === copies[0].id);
+    if (!root) throw new VfsError('Node not found', 404); // deleted for good meanwhile
     return root;
   } catch (error) {
-    // All or nothing
-    await prisma.fsNode.deleteMany({ where: { id: { in: madeIds } } }).catch(() => {});
-    if (madeKeys.length > 0) await deleteObjects(madeKeys).catch(() => {});
+    if (keys.length > 0) await deleteObjects(keys).catch(() => {});
     throw error;
   }
 }
@@ -310,17 +328,19 @@ export async function deleteNode(
   userId: string,
   nodeId: string
 ): Promise<string[]> {
-  const chain = await accessChain(userId, nodeId);
+  const [chain, node, inside] = await Promise.all([
+    accessChain(userId, nodeId),
+    prisma.fsNode.findUnique({ where: { id: nodeId }, select: { isDeleted: true } }),
+    descendantIds(nodeId),
+  ]);
   if (!canRemove(userId, chain)) throw new PermissionError();
-
-  const node = await prisma.fsNode.findUnique({ where: { id: nodeId }, select: { isDeleted: true } });
   if (!node || node.isDeleted) throw new VfsError('Node not found', 404);
 
   // Only this node and what is actually inside it (other users have
   // folders with the same paths, so paths must not be used here).
   // They share one deletedAt: that is how lib/vfs/trash.ts knows what was
   // deleted together.
-  const ids = [nodeId, ...(await descendantIds(nodeId))];
+  const ids = [nodeId, ...inside];
   await prisma.fsNode.updateMany({
     where: { id: { in: ids }, isDeleted: false },
     data: { isDeleted: true, deletedAt: new Date() },
@@ -336,76 +356,56 @@ export async function searchNodes(
   query: string,
   limit = 20
 ): Promise<Array<Omit<FsNode, 'content'>>> {
-  const found = await prisma.$queryRaw<Array<{ id: string }>>`
+  const nodes = await prisma.$queryRaw<NodeInfo[]>`
     WITH RECURSIVE shared AS (
       SELECT n.id FROM fs_nodes n JOIN fs_permissions perm ON perm."nodeId" = n.id
       WHERE perm."userId" = ${userId} AND n."ownerId" <> ${userId} AND NOT n."isDeleted"
       UNION
       SELECT c.id FROM fs_nodes c JOIN shared ON c."parentId" = shared.id WHERE NOT c."isDeleted"
     )
-    SELECT n.id FROM fs_nodes n
+    SELECT ${nodeColumns('n')} FROM fs_nodes n
     WHERE NOT n."isDeleted"
       AND (n."ownerId" = ${userId} OR n.id IN (SELECT id FROM shared))
       AND position(lower(${query}) in lower(n.name)) > 0
     ORDER BY n."updatedAt" DESC
     LIMIT ${limit}`;
-  const nodes = await prisma.fsNode.findMany({
-    where: { id: { in: found.map((f) => f.id) } },
-    omit: { content: true },
-    orderBy: { updatedAt: 'desc' },
-  });
   return nodes.map((n) => nodeFor(userId, n));
 }
 
-// ─── Helper: update all child paths after move/rename ────────────────────────
+export type TextMatch = Omit<FsNode, 'content'> & { snippet: string };
 
-// Folder contents are found through parentId, never by path: every user has
-// folders with the same paths (/home/Documents...), so a path prefix would
-// also match other users' files.
-
-/** IDs of everything inside a folder, at any depth (not deleted). */
-export async function descendantIds(rootId: string): Promise<string[]> {
-  const ids: string[] = [];
-  let frontier = [rootId];
-  while (frontier.length > 0) {
-    const children = await prisma.fsNode.findMany({
-      where: { parentId: { in: frontier }, isDeleted: false },
-      select: { id: true },
-    });
-    frontier = children.map((c) => c.id);
-    ids.push(...frontier);
-  }
-  return ids;
-}
-
-/** Recompute the paths of everything inside a folder after it moved or was renamed. */
-export async function rewriteDescendantPaths(rootId: string, rootPath: string): Promise<void> {
-  let frontier: Array<{ id: string; path: string }> = [{ id: rootId, path: rootPath }];
-  while (frontier.length > 0) {
-    const parentPaths = new Map(frontier.map((f) => [f.id, f.path]));
-    const children = await prisma.fsNode.findMany({
-      where: { parentId: { in: [...parentPaths.keys()] }, isDeleted: false },
-      select: { id: true, name: true, parentId: true },
-    });
-    const next = children.map((c) => ({ id: c.id, path: joinPath(parentPaths.get(c.parentId!)!, c.name) }));
-    if (next.length > 0) {
-      await prisma.$transaction(next.map((n) => prisma.fsNode.update({ where: { id: n.id }, data: { path: n.path } })));
-    }
-    frontier = next;
-  }
-}
-
-/**
- * Refuses a name that another item in the same folder already has.
- * Names are unique among a folder's items, whoever owns them. Top-level items
- * have no parent folder: there, only the owner's own items count.
- */
-async function assertNameFree(parentId: string | null, name: string, exceptId: string, ownerId: string): Promise<void> {
-  const clash = await prisma.fsNode.findFirst({
-    where: { parentId, name, isDeleted: false, id: { not: exceptId }, ...(parentId ? {} : { ownerId }) },
-    select: { id: true },
-  });
-  if (clash) throw new VfsError(`An item named "${name}" already exists there`, 409);
+/** Files with the text in them. The ones with it in their name are left to searchNodes(). */
+export async function searchInFiles(userId: string, query: string, limit = 20): Promise<TextMatch[]> {
+  // A document keeps its text as a JSON string, next to its (binary) state
+  const rows = await prisma.$queryRaw<Array<NodeInfo & { piece: string; pieceAt: number; textLength: number }>>`
+    WITH RECURSIVE shared AS (
+      SELECT n.id FROM fs_nodes n JOIN fs_permissions perm ON perm."nodeId" = n.id
+      WHERE perm."userId" = ${userId} AND n."ownerId" <> ${userId} AND NOT n."isDeleted"
+      UNION
+      SELECT c.id FROM fs_nodes c JOIN shared ON c."parentId" = shared.id WHERE NOT c."isDeleted"
+    ), texts AS MATERIALIZED (
+      SELECT n.id, n."updatedAt",
+        CASE WHEN n."mimeType" = ${DOC_MIME} THEN split_part(split_part(n.content, '","state":"', 1), '"text":"', 2) ELSE n.content END AS text,
+        CASE WHEN n."mimeType" = ${DOC_MIME} THEN ${inJson(query)} ELSE ${query} END AS wanted
+      FROM fs_nodes n
+      WHERE n.type = 'FILE' AND NOT n."isDeleted" AND n."storageKey" IS NULL
+        AND (n."ownerId" = ${userId} OR n.id IN (SELECT id FROM shared))
+        AND n.content <> '' AND n.content NOT LIKE 'data:%;base64,%' AND lower(n.name) NOT LIKE ${`%${DRAWING_EXTENSION}`}
+        AND position(lower(${query}) in lower(n.name)) = 0
+    ), found AS (
+      SELECT id, text, at FROM (SELECT id, "updatedAt", text, position(lower(wanted) in lower(text)) AS at FROM texts) t
+      WHERE at > 0
+      ORDER BY "updatedAt" DESC
+      LIMIT ${limit}
+    )
+    SELECT ${nodeColumns('n')}, greatest(1, found.at - ${SNIPPET_BEFORE}::int) AS "pieceAt", length(found.text) AS "textLength",
+      substring(found.text from greatest(1, found.at - ${SNIPPET_BEFORE}::int) for ${SNIPPET_LENGTH}::int) AS piece
+    FROM found JOIN fs_nodes n ON n.id = found.id
+    ORDER BY n."updatedAt" DESC`;
+  return rows.map(({ piece, pieceAt, textLength, ...node }) => ({
+    ...nodeFor(userId, node),
+    snippet: tidySnippet(piece, { json: isDocument(node), cutStart: pieceAt > 1, cutEnd: pieceAt + SNIPPET_LENGTH <= textLength }),
+  }));
 }
 
 // ─── Bootstrap home directory for new users ──────────────────────────────────
@@ -416,23 +416,17 @@ export async function bootstrapUserHomeDirectory(userId: string): Promise<void> 
   });
   if (existing) return;
 
-  // /home
-  const home = await createNode({ name: 'home', type: 'DIRECTORY', userId });
-
-  // /home/Documents
-  await createNode({ name: 'Documents', type: 'DIRECTORY', parentId: home.id, userId });
-  // /home/Downloads
-  await createNode({ name: 'Downloads', type: 'DIRECTORY', parentId: home.id, userId });
-  // /home/Desktop
-  await createNode({ name: 'Desktop', type: 'DIRECTORY', parentId: home.id, userId });
-
-  // Welcome file
-  await createNode({
-    name: 'Welcome.txt',
-    type: 'FILE',
-    parentId: home.id,
-    userId,
-    content: 'Welcome to BrowserOS!\n\nThis is your home directory. Feel free to create files and folders.',
-    mimeType: 'text/plain',
-  });
+  const home = { id: newId(), name: 'home', type: 'DIRECTORY' as const, parentId: null, ownerId: userId, path: '/home' };
+  const inHome = (name: string, extra: Partial<NewNode> = {}): NewNode => ({ id: newId(), name, type: 'DIRECTORY', parentId: home.id, ownerId: userId, path: `/home/${name}`, ...extra });
+  await insertNodes([
+    home,
+    inHome('Documents'),
+    inHome('Downloads'),
+    inHome('Desktop'),
+    inHome('Welcome.txt', {
+      type: 'FILE',
+      content: 'Welcome to BrowserOS!\n\nThis is your home directory. Feel free to create files and folders.',
+      mimeType: 'text/plain',
+    }),
+  ], userId);
 }

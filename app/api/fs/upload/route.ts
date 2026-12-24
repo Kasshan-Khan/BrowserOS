@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { getSession } from '@/lib/auth/session';
 import { guestRefusal } from '@/lib/auth/guest';
 import { createNode, nodeFor, writableFolder } from '@/lib/vfs';
-import { audienceOf, notifyNode } from '@/lib/vfs/notify';
+import { announceNode } from '@/lib/vfs/notify';
 import { assertSpace } from '@/lib/vfs/quota';
 import { prisma } from '@/lib/db';
 import { audit } from '@/lib/audit';
@@ -69,14 +69,14 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    await audit({
+    audit({
       userId: session.userId,
       action: 'FS_CREATE',
       resource: `fs_node:${node.id}`,
       metadata: { name: node.name, type: node.type, upload: true, size: node.size },
       ipAddress: getClientIp(request),
     });
-    notifyNode(await audienceOf([node.id]), Events.FS_NODE_CREATED, node);
+    announceNode([node.id], Events.FS_NODE_CREATED, node);
     return created({ node: nodeFor(session.userId, node) });
   } catch (error) {
     return handleApiError(error);

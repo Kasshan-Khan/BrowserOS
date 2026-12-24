@@ -2,7 +2,7 @@ import { NextRequest } from 'next/server';
 import { getSession } from '@/lib/auth/session';
 import { nodeFor } from '@/lib/vfs';
 import { readVersion, restoreVersion } from '@/lib/vfs/versions';
-import { audienceOf, notifyNode } from '@/lib/vfs/notify';
+import { announceNode } from '@/lib/vfs/notify';
 import { audit } from '@/lib/audit';
 import { Events } from '@/lib/socket/server';
 import { ok, unauthorized, handleApiError, getClientIp } from '@/lib/api';
@@ -32,14 +32,14 @@ export async function POST(request: NextRequest, { params }: Params) {
     const { nodeId, versionId } = await params;
     const node = await restoreVersion(session.userId, nodeId, versionId);
 
-    await audit({
+    audit({
       userId: session.userId,
       action: 'FS_UPDATE',
       resource: `fs_node:${nodeId}`,
       metadata: { restoredVersion: versionId },
       ipAddress: getClientIp(request),
     });
-    notifyNode(await audienceOf([nodeId]), Events.FS_NODE_UPDATED, node);
+    announceNode([nodeId], Events.FS_NODE_UPDATED, node);
 
     return ok({ node: nodeFor(session.userId, node) });
   } catch (error) {

@@ -77,6 +77,13 @@ export async function saveDocument(nodeId: string, { keepCurrent = false } = {})
   }
 }
 
+/** Moves the pending edits of several documents into their files. */
+export async function savePendingEdits(nodeIds: string[]): Promise<void> {
+  if (nodeIds.length === 0) return;
+  const pending = await Promise.all(nodeIds.map((id) => redis.exists(docKeys.updates(id)))); // sent together
+  for (const [i, id] of nodeIds.entries()) if (pending[i]) await saveDocument(id);
+}
+
 /** Waits for a save by another server for a moment; null when it takes too long. */
 async function lock(nodeId: string): Promise<(() => Promise<void>) | null> {
   const key = docKeys.lock(nodeId);

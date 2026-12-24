@@ -27,6 +27,18 @@ export function notifyNode(userIds: string[], event: string, node: FsNode): void
   for (const id of new Set(userIds)) emitFsEvent(id, event, { node: nodeFor(id, meta) });
 }
 
+/**
+ * Tells everyone who can see an item about a change, in the background: whoever
+ * made the change does not have to wait until the others are looked up.
+ */
+export function announceNode(nodeIds: string[], event: string, node: FsNode): void {
+  later(async () => notifyNode(await audienceOf(nodeIds), event, node));
+}
+
+export function later(work: () => Promise<unknown>): void {
+  work().catch((err) => console.error('[Files] Could not tell other devices about a change:', err));
+}
+
 export function notifyFs(userIds: string[], event: string, data: Record<string, unknown>): void {
   for (const id of new Set(userIds)) emitFsEvent(id, event, data);
 }

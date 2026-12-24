@@ -1,7 +1,7 @@
 import { NextRequest } from 'next/server';
 import { getSession } from '@/lib/auth/session';
 import { moveNode, nodeFor } from '@/lib/vfs';
-import { audienceOf, notifyFs, notifyNode } from '@/lib/vfs/notify';
+import { audienceOf, later, notifyFs, notifyNode } from '@/lib/vfs/notify';
 import { moveNodeSchema } from '@/lib/validations/fs';
 import { audit } from '@/lib/audit';
 import { Events, refreshDocRooms } from '@/lib/socket/server';
@@ -18,10 +18,10 @@ export async function POST(request: NextRequest, { params }: Params) {
     const body = await request.json();
     const input = moveNodeSchema.parse(body);
 
-    const before = await audienceOf([nodeId]); // people who see it in the old folder
-    const node = await moveNode(session.userId, nodeId, input.newParentId);
+    const before = audienceOf([nodeId]); // people who see it in the old folder
+    const node = await moveNode(session.userId, nodeId, input.newParentId, before);
 
-    await audit({
+    audit({
       userId: session.userId,
       action: 'FS_MOVE',
       resource: `fs_node:${nodeId}`,
@@ -29,10 +29,12 @@ export async function POST(request: NextRequest, { params }: Params) {
       ipAddress: getClientIp(request),
     });
 
-    const after = await audienceOf([nodeId]);
-    notifyNode(after, Events.FS_NODE_MOVED, node);
-    notifyFs(before.filter((id) => !after.includes(id)), Events.FS_NODE_DELETED, { nodeId });
-    await refreshDocRooms([...before, ...after]);
+    later(async () => {
+      const [saw, sees] = await Promise.all([before, audienceOf([nodeId])]);
+      notifyNode(sees, Events.FS_NODE_MOVED, node);
+      notifyFs(saw.filter((id) => !sees.includes(id)), Events.FS_NODE_DELETED, { nodeId });
+      await refreshDocRooms([...saw, ...sees]);
+    });
 
     return ok({ node: nodeFor(session.userId, node) });
   } catch (error) {

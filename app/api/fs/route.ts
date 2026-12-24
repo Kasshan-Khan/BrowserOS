@@ -1,14 +1,14 @@
 import { NextRequest } from 'next/server';
 import { getSession } from '@/lib/auth/session';
-import { createNode, listDirectory, nodeFor } from '@/lib/vfs';
+import { createNode, listDirectory, nodeFor, searchInFiles, searchNodes } from '@/lib/vfs';
 import { createNodeSchema, searchSchema } from '@/lib/validations/fs';
 import { audit } from '@/lib/audit';
 import { Events } from '@/lib/socket/server';
-import { audienceOf, notifyNode } from '@/lib/vfs/notify';
+import { announceNode } from '@/lib/vfs/notify';
 import { ok, created, unauthorized, handleApiError, getClientIp } from '@/lib/api';
 
 // GET /api/fs?parentId=xxx — List directory contents
-// GET /api/fs?q=query — Search
+// GET /api/fs?q=query — Search names; with &inside=1 the text in files instead
 export async function GET(request: NextRequest) {
   const session = await getSession();
   if (!session) return unauthorized();
@@ -18,10 +18,9 @@ export async function GET(request: NextRequest) {
     const q = searchParams.get('q');
 
     if (q) {
-      const { searchNodes } = await import('@/lib/vfs');
       const input = searchSchema.parse({ q, limit: searchParams.get('limit') ?? 20 });
-      const nodes = await searchNodes(session.userId, input.q, input.limit);
-      return ok({ nodes });
+      const search = searchParams.get('inside') === '1' ? searchInFiles : searchNodes;
+      return ok({ nodes: await search(session.userId, input.q, input.limit) });
     }
 
     const parentId = searchParams.get('parentId') ?? undefined;
@@ -46,7 +45,7 @@ export async function POST(request: NextRequest) {
       userId: session.userId,
     });
 
-    await audit({
+    audit({
       userId: session.userId,
       action: 'FS_CREATE',
       resource: `fs_node:${node.id}`,
@@ -55,7 +54,7 @@ export async function POST(request: NextRequest) {
     });
 
     // Notify all connected devices of everyone who can see it
-    notifyNode(await audienceOf([node.id]), Events.FS_NODE_CREATED, node);
+    announceNode([node.id], Events.FS_NODE_CREATED, node);
 
     return created({ node: nodeFor(session.userId, node) });
   } catch (error) {

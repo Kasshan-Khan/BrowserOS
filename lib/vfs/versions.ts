@@ -26,9 +26,12 @@ export async function saveContent(
   const now = new Date();
   const data = { content, size: Buffer.byteLength(content, 'utf8'), contentAt: now, contentById: userId };
   const growth = data.size - (keepCurrent ? 0 : node.size);
-  if (growth > 0 && !spaceChecked) await assertGuestSpace(node.ownerId, growth);
+  const [keep] = await Promise.all([
+    keepCurrent || worthKeeping(node, merged ? node.contentById : userId, now),
+    growth > 0 && !spaceChecked ? assertGuestSpace(node.ownerId, growth) : null,
+  ]);
 
-  if (!keepCurrent && !(await worthKeeping(node, merged ? node.contentById : userId, now))) {
+  if (!keep) {
     return prisma.fsNode.update({ where: { id: node.id }, data });
   }
 
@@ -51,7 +54,8 @@ export async function saveContent(
     }
     return tx.fsNode.update({ where: { id: node.id }, data });
   });
-  await trimHistory(node.ownerId, node.id).catch((err) => console.error('[Versions] Trimming failed:', err));
+  // Whoever saved does not have to wait for this
+  trimHistory(node.ownerId, node.id).catch((err) => console.error('[Versions] Trimming failed:', err));
   return saved;
 }
 
@@ -102,12 +106,14 @@ export interface VersionInfo {
 
 /** Earlier versions, newest first. For people who can edit the file: they may hold text that was taken out on purpose. */
 export async function listVersions(userId: string, nodeId: string): Promise<{ current: Omit<VersionInfo, 'id'>; versions: VersionInfo[] }> {
-  const node = await editableFile(userId, nodeId);
-  const rows = await prisma.fileVersion.findMany({
-    where: { nodeId },
-    orderBy: [{ savedAt: 'desc' }, { createdAt: 'desc' }],
-    omit: { content: true },
-  });
+  const [node, rows] = await Promise.all([
+    editableFile(userId, nodeId),
+    prisma.fileVersion.findMany({
+      where: { nodeId },
+      orderBy: [{ savedAt: 'desc' }, { createdAt: 'desc' }],
+      omit: { content: true },
+    }),
+  ]);
   const authorIds = [...new Set([node.contentById, ...rows.map((r) => r.authorId)].filter((id): id is string => !!id))];
   const authors = await prisma.user.findMany({ where: { id: { in: authorIds } }, select: { id: true, displayName: true } });
   const nameOf = (id: string | null) => authors.find((a) => a.id === id)?.displayName ?? null;
@@ -118,8 +124,10 @@ export async function listVersions(userId: string, nodeId: string): Promise<{ cu
 }
 
 export async function readVersion(userId: string, nodeId: string, versionId: string) {
-  const node = await editableFile(userId, nodeId);
-  const version = await prisma.fileVersion.findUnique({ where: { id: versionId } });
+  const [node, version] = await Promise.all([
+    editableFile(userId, nodeId),
+    prisma.fileVersion.findUnique({ where: { id: versionId } }),
+  ]);
   if (!version || version.nodeId !== nodeId) throw new VfsError('This version does not exist any more', 404);
   return { node, version };
 }
@@ -132,8 +140,10 @@ export async function restoreVersion(userId: string, nodeId: string, versionId: 
 }
 
 async function editableFile(userId: string, nodeId: string): Promise<FsNode> {
-  await assertPermission(userId, nodeId, 'EDITOR');
-  const node = await prisma.fsNode.findUnique({ where: { id: nodeId } });
+  const [, node] = await Promise.all([
+    assertPermission(userId, nodeId, 'EDITOR'),
+    prisma.fsNode.findUnique({ where: { id: nodeId } }),
+  ]);
   if (!node || node.isDeleted) throw new VfsError('File not found', 404);
   if (node.type !== 'FILE') throw new VfsError('Folders have no versions');
   return node;

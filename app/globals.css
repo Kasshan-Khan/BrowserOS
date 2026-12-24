@@ -112,9 +112,11 @@ html, body {
   flex-shrink: 0;
 }
 
+/* Always there to see; what they do is written on them under the mouse */
 .traffic-light {
-  width: 12px;
-  height: 12px;
+  position: relative;
+  width: 14px;
+  height: 14px;
   border-radius: 50%;
   border: none;
   cursor: pointer;
@@ -122,12 +124,24 @@ html, body {
   display: flex;
   align-items: center;
   justify-content: center;
-  font-size: 8px;
-  opacity: 0;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  color: transparent;
+}
+/* Easier to hit than it looks */
+.traffic-light::after {
+  content: '';
+  position: absolute;
+  inset: -6px -3px;
 }
 
-.window-titlebar:hover .traffic-light {
-  opacity: 1;
+.window-titlebar:hover .traffic-light,
+.traffic-light:focus-visible {
+  color: rgba(0, 0, 0, 0.7);
+}
+@media (hover: none) {
+  .traffic-light { color: rgba(0, 0, 0, 0.7); }
 }
 
 .traffic-light.close { background: #ff5f57; }
@@ -222,7 +236,7 @@ html, body {
   width: 22px;
   height: 22px;
   font-size: 14px;
-  opacity: 1;
+  color: rgba(0, 0, 0, 0.7);
 }
 .window-container.mobile .window-traffic-lights {
   gap: 12px;

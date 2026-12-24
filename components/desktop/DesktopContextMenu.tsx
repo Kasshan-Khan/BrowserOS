@@ -103,7 +103,7 @@ export function DesktopContextMenu() {
               <>
                 <MenuItem icon={app.icon} label={`Open ${app.name}`} onClick={() => open(app.id)} />
                 <MenuDivider />
-                <MenuItem icon="ℹ️" label="App info" onClick={hideContextMenu} />
+                <MenuItem icon="ℹ️" label="App info" onClick={act(() => useDesktopStore.getState().showAppInfo(app.id))} />
               </>
             ) : null;
           })()}

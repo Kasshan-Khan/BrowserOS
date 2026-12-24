@@ -4,6 +4,7 @@ import { useEffect, useState } from 'react';
 import { useDesktopStore } from '@/store/desktop.store';
 import { useWindowStore } from '@/store/window.store';
 import { DesktopIcons } from './DesktopIcons';
+import { AppInfo } from './AppInfo';
 import { DesktopContextMenu } from './DesktopContextMenu';
 import { Taskbar } from '../taskbar/Taskbar';
 import { ConnectionStatus } from './ConnectionStatus';
@@ -118,6 +119,7 @@ export function Desktop({ boot }: { boot: DesktopBoot | null }) {
 
         {/* Right-click context menu */}
         <DesktopContextMenu />
+        <AppInfo />
 
         {/* Global search overlay (Ctrl/Cmd+Space) */}
         <GlobalSearch />

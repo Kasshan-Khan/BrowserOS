@@ -8,8 +8,17 @@ test('apps open from the desktop and windows minimize, restore and close', async
   await page.getByText('Calculator', { exact: true }).dblclick();
   const calc = page.getByRole('dialog', { name: 'Calculator' });
   await expect(calc).toBeVisible();
-  for (const key of ['7', '×', '6', '=']) await calc.getByRole('button', { name: key, exact: true }).click();
-  await expect(calc.getByText('42', { exact: true })).toBeVisible();
+  for (const key of ['7', 'Times', '6', 'Equals']) await calc.getByRole('button', { name: key, exact: true }).click();
+  const sum = calc.getByRole('textbox', { name: 'Sum' });
+  await expect(sum).toHaveValue('42');
+  // With the keyboard: a sign goes on with the answer, a number starts over
+  await sum.press('*');
+  await page.keyboard.type('100000/(1+1)');
+  await expect(calc.getByRole('status')).toHaveText('= 2,100,000');
+  await page.keyboard.press('Enter');
+  await expect(calc.getByRole('list', { name: 'Earlier sums' }).getByRole('listitem')).toHaveText(['42×100000÷(1+1) = 2,100,000', '7×6 = 42']);
+  await page.keyboard.type('5/0=');
+  await expect(calc.getByRole('status')).toHaveText('Nothing can be divided by zero');
 
   await calc.getByRole('button', { name: 'Minimize' }).click();
   await expect(calc).toBeHidden();
@@ -18,6 +27,16 @@ test('apps open from the desktop and windows minimize, restore and close', async
 
   await calc.getByRole('button', { name: 'Close' }).click();
   await expect(calc).toHaveCount(0);
+});
+
+test('the buttons of a window can be seen without the mouse over them', async ({ page }) => {
+  await openDesktop(page);
+  await page.getByText('Calculator', { exact: true }).dblclick();
+  const calc = page.getByRole('dialog', { name: 'Calculator' });
+  await page.mouse.move(1000, 600);
+  for (const name of ['Close', 'Minimize', 'Maximize']) {
+    expect(await calc.getByRole('button', { name, exact: true }).evaluate((el) => getComputedStyle(el).opacity), name).toBe('1');
+  }
 });
 
 test('a taskbar app opens once and toggles when clicked again', async ({ page }) => {
@@ -104,4 +123,26 @@ test('files drag from file explorer onto the desktop', async ({ page }) => {
   await expect(explorer.getByText('notes.md', { exact: true })).toHaveCount(0);
   const onDesktop = await api<{ nodes: { name: string }[] }>(page, 'GET', `/api/fs?parentId=${desktop.id}`);
   expect(onDesktop.nodes.map((n) => n.name)).toContain('notes.md');
+});
+
+test('the menu of an app tells about it, and fits on the screen', async ({ page }) => {
+  await openDesktop(page);
+  const taskbar = page.getByRole('toolbar', { name: 'Taskbar' });
+  await page.getByText('Calculator', { exact: true }).click({ button: 'right' });
+  await page.getByRole('button', { name: 'App info' }).click();
+  const info = page.getByRole('dialog', { name: 'Calculator' });
+  await expect(info.getByText('Basic and scientific calculator')).toBeVisible();
+  await info.getByRole('button', { name: 'Keep on taskbar' }).click();
+  await expect(taskbar.getByRole('button', { name: 'Calculator' })).toBeVisible();
+  await info.getByRole('button', { name: 'Remove from taskbar' }).click();
+  await expect(taskbar.getByRole('button', { name: 'Calculator' })).toHaveCount(0);
+  await info.getByRole('button', { name: 'Open', exact: true }).click();
+  await expect(page.getByRole('dialog', { name: 'Calculator' }).getByRole('button', { name: 'Equals' })).toBeVisible();
+
+  await page.mouse.click(900, 730, { button: 'right' });
+  const last = page.getByRole('button', { name: 'Reset Layout' });
+  const box = (await last.boundingBox())!;
+  expect(box.y + box.height).toBeLessThanOrEqual((await taskbar.boundingBox())!.y);
+  await page.keyboard.press('Escape');
+  await expect(last).toHaveCount(0);
 });

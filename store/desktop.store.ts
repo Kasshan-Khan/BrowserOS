@@ -24,8 +24,11 @@ interface DesktopState {
   icons: DesktopIcon[];
   taskbarApps: string[];
   contextMenu: ContextMenuState;
+  /** The app whose "App info" is open */
+  infoAppId: string | null;
 
   // Actions
+  showAppInfo: (appId: string | null) => void;
   setWallpaper: (wallpaper: string) => void;
   setIcons: (icons: DesktopIcon[]) => void;
   moveIcon: (appId: string, x: number, y: number) => void;
@@ -48,6 +51,9 @@ export const useDesktopStore = create<DesktopState>()(
         y: 0,
         target: null,
       },
+
+      infoAppId: null,
+      showAppInfo: (infoAppId) => set({ infoAppId }),
 
       setWallpaper: (wallpaper) => set({ wallpaper }),
 

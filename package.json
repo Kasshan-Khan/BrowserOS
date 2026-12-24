@@ -4,8 +4,8 @@
   "private": true,
   "scripts": {
     "dev": "tsx --conditions react-server server.ts",
-    "build": "next build",
-    "start": "cross-env NODE_ENV=production tsx --conditions react-server server.ts",
+    "build": "next build && node scripts/build-server.mjs",
+    "start": "cross-env NODE_ENV=production node --conditions react-server dist/server.js",
     "lint": "next lint",
     "typecheck": "tsc --noEmit",
     "test": "tsx --test tests/ssrf.test.ts tests/origin.test.ts tests/collab.test.ts tests/validation.test.ts tests/window-store.test.ts tests/vfs-repair.test.ts tests/files.test.ts tests/email-config.test.ts tests/client-ip.test.ts tests/access.test.ts tests/trash.test.ts tests/device.test.ts tests/versions.test.ts tests/docs.test.ts tests/shell.test.ts tests/run.test.ts",
@@ -64,6 +64,7 @@
     "cookie": "^0.7.2",
     "cross-env": "^7.0.3",
     "date-fns": "^4.1.0",
+    "esbuild": "^0.28.1",
     "eslint": "^9",
     "eslint-config-next": "15.5.31",
     "framer-motion": "^12.18.1",

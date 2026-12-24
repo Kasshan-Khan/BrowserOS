@@ -1,6 +1,8 @@
-import type { NextConfig } from 'next';
+// Plain JavaScript: Next.js would load the whole TypeScript compiler to read a
+// .ts config, every time the server starts
 
-const nextConfig: NextConfig = {
+/** @type {import('next').NextConfig} */
+const nextConfig = {
   // Native modules that must run server-side only
   serverExternalPackages: ['argon2', 'ioredis', '@prisma/client', 'prisma', 'socket.io', '@socket.io/redis-adapter', 'yjs'],
 
@@ -131,6 +133,9 @@ const nextConfig: NextConfig = {
 
   // Experimental features
   experimental: {
+    // Load a route when it is first used, not all of them at the start: the free
+    // plan has little processor time, and someone is waiting for the first page
+    preloadEntriesOnStart: false,
     // Enable server actions
     serverActions: {
       allowedOrigins: ['localhost:3000'],

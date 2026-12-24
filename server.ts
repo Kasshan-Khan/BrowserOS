@@ -1,10 +1,12 @@
 import './env';
+import nodeModule from 'node:module';
 import { createServer } from 'http';
 import next from 'next';
 import { initSocketIO } from './lib/socket/server';
 import { scheduleCleanup } from './lib/cleanup';
 import { savePendingDocuments } from './lib/docs/store';
 import { CLIENT_IP_HEADER, clientIpFrom, isPrivateAddress } from './lib/client-ip';
+import { serveStaticFile } from './lib/static-files';
 
 const dev = process.env.NODE_ENV !== 'production';
 const hostname: string = 'localhost';
@@ -15,8 +17,16 @@ const handle = app.getRequestHandler();
 let warnedNoClientIp = false;
 
 app.prepare().then(() => {
+  // Only at build time (scripts/build-server.mjs): everything the start needs is
+  // loaded and compiled now, so remember that and leave
+  if (process.argv.includes('--warm-up')) {
+    (nodeModule as { flushCompileCache?: () => void }).flushCompileCache?.(); // Node.js 22.10 and later
+    process.exit(0);
+  }
+
   const server = createServer((req, res) => {
     try {
+      if (!dev && serveStaticFile(req, res)) return;
       // The only client IP the app trusts; any value the client sent is replaced.
       const clientIp = clientIpFrom(req.socket.remoteAddress, req.headers['cf-connecting-ip']);
       req.headers[CLIENT_IP_HEADER] = clientIp;

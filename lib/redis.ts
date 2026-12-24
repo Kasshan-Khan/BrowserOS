@@ -1,7 +1,8 @@
 
 import { Redis } from 'ioredis';
 
-// Prevent multiple instances in development hot-reload
+// One set of connections per process: server.ts and the Next.js bundle each load
+// this file, and so does every hot reload in development
 const globalForRedis = globalThis as unknown as {
   redis: Redis | undefined;
   redisPub: Redis | undefined;
@@ -39,11 +40,9 @@ export const redisPub =
 export const redisSub =
   globalForRedis.redisSub ?? createRedisClient('sub');
 
-if (process.env.NODE_ENV !== 'production') {
-  globalForRedis.redis = redis;
-  globalForRedis.redisPub = redisPub;
-  globalForRedis.redisSub = redisSub;
-}
+globalForRedis.redis = redis;
+globalForRedis.redisPub = redisPub;
+globalForRedis.redisSub = redisSub;
 
 // ─── Key builders ────────────────────────────────────────────────────────────
 

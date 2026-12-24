@@ -98,6 +98,7 @@ export const Events = {
   CALL_ACCEPT: 'call:accept',
   CALL_REJECT: 'call:reject',
   CALL_END: 'call:end',
+  CALL_HANDLED: 'call:handled', // answered or declined on another device of the same user
   CALL_OFFER: 'call:offer',
   CALL_ANSWER: 'call:answer',
   CALL_ICE_CANDIDATE: 'call:ice_candidate',
@@ -354,6 +355,10 @@ export function initSocketIO(httpServer: HTTPServer): SocketIOServer {
           ...build(payload),
           fromUserId: userId,
         });
+        // The user's other devices stop ringing
+        if (serverEvent === Events.CALL_ACCEPT || serverEvent === Events.CALL_REJECT) {
+          socket.to(Rooms.userNotifications(userId)).emit(Events.CALL_HANDLED, { fromUserId: targetUserId });
+        }
       }));
     };
 
